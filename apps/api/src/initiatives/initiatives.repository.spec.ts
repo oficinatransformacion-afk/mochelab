@@ -35,4 +35,28 @@ describe("InitiativesRepository responsables", () => {
 
     await expect((repository as any).resolveResponsibles({ productOwnerPersonRoleId: "owner-id", sponsorPersonRoleId: "not-sponsor-id" }, "team-id")).rejects.toThrow("El responsable no corresponde al rol SPONSOR");
   });
+
+  it("permite Gestión interna sin objetivo ni resultado clave", async () => {
+    const catalogValues=[
+      {id:"cycle",code:"Q4",catalog:{code:"CICLO"}},
+      {id:"focus",code:"INNOVACION",catalog:{code:"AREA_ENFOQUE"}},
+      {id:"level",code:"PROGRAMA",catalog:{code:"NIVEL_OBJETIVO"}},
+      {id:"internal",code:"GESTION_INTERNA",catalog:{code:"TIPO_INICIATIVA"}},
+      {id:"execution",code:"OPERACIONES",catalog:{code:"AREA_EJECUCION_INICIATIVA"}},
+    ];
+    const prisma={
+      catalogValue:{findMany:vi.fn().mockResolvedValue(catalogValues),findUnique:vi.fn(),findFirst:vi.fn().mockResolvedValue({code:"PROGRAMA"})},
+      company:{count:vi.fn().mockResolvedValue(1)},
+      team:{findUnique:vi.fn().mockResolvedValue({programId:"program-1",strategicType:"PROGRAMA"})},
+      objective:{findUnique:vi.fn(),findFirst:vi.fn()},
+      keyResult:{findFirst:vi.fn()},
+    };
+    const repository = new InitiativesRepository(prisma as never);
+
+    const result=await (repository as any).validate({companyId:"company-1",year:2026,cycleId:"cycle",focusAreaId:"focus",levelId:"level",teamId:"team-1",typeId:"internal",executionAreaId:"execution",objectiveId:"",keyResultId:""});
+
+    expect(result).toEqual(expect.objectContaining({isInternal:true,programId:"program-1",objectiveId:null,keyResultId:null}));
+    expect(prisma.objective.findFirst).not.toHaveBeenCalled();
+    expect(prisma.keyResult.findFirst).not.toHaveBeenCalled();
+  });
 });
