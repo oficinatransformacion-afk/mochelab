@@ -298,6 +298,7 @@ export function AssignmentsPage() {
   const activationModels = options.maturityModels.filter(
     (item) => item.roleId === activationAssignment?.role.id,
   ).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
+  const needsDevelopmentPathActivation=(assignment:Row)=>assignment.developmentPathMode==="EXEMPT"||assignment._count.courses===0||assignment.maturityModels.length===0;
   function openDevelopmentPathActivation(assignment:Row){
     const candidates=options.maturityModels.filter(item=>item.roleId===assignment.role.id).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
     setActivationAssignment(assignment);
@@ -857,10 +858,10 @@ export function AssignmentsPage() {
                 </div>
                 <div>
                   <dt className="text-xs font-bold uppercase text-slate-400">Ruta</dt>
-                  <dd className="mt-1 font-semibold">{x.developmentPathMode === "STANDARD" ? "Con ruta" : "Sin ruta"}</dd>
+                  <dd className="mt-1 font-semibold">{x.developmentPathMode === "EXEMPT" ? "Sin ruta" : needsDevelopmentPathActivation(x) ? "Ruta incompleta" : "Con ruta"}</dd>
                 </div>
               </dl>
-              {capability?.canEdit && x.developmentPathMode === "EXEMPT" && <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="mt-4 w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 font-bold text-red-700">Activar ruta</button>}
+              {capability?.canEdit && needsDevelopmentPathActivation(x) && <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="mt-4 w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 font-bold text-red-700">{x.developmentPathMode === "EXEMPT" ? "Activar ruta" : "Completar ruta"}</button>}
             </article>
           ))}
         </div>
@@ -932,8 +933,8 @@ export function AssignmentsPage() {
                   <td>{x.status.name}</td>
                   <td>{x.onboardingStatus.name}</td>
                   <td>{x._count.courses}</td>
-                  <td>{x.developmentPathMode === "STANDARD" ? "Con ruta" : "Sin ruta"}</td>
-                  <td>{capability?.canEdit && x.developmentPathMode === "EXEMPT" ? <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700">Activar ruta</button> : <span className="text-slate-400">—</span>}</td>
+                  <td>{x.developmentPathMode === "EXEMPT" ? "Sin ruta" : needsDevelopmentPathActivation(x) ? "Ruta incompleta" : "Con ruta"}</td>
+                  <td>{capability?.canEdit && needsDevelopmentPathActivation(x) ? <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700">{x.developmentPathMode === "EXEMPT" ? "Activar ruta" : "Completar ruta"}</button> : <span className="text-slate-400">—</span>}</td>
                 </tr>
               ))}
             </tbody>

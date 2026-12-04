@@ -137,7 +137,7 @@ describe("DirectoryRepository assignment scope", () => {
 
   it("previews completed shared courses as recognized for an exempt assignment", async () => {
     const prisma = {
-      personRole: { findUnique: vi.fn().mockResolvedValue({ id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",status:{code:"ACTIVO"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"} }) },
+      personRole: { findUnique: vi.fn().mockResolvedValue({ id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",status:{code:"ACTIVO"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"},maturityModels:[],_count:{courses:0} }) },
       roleCourse: { findMany: vi.fn().mockResolvedValue([{course:{id:"course-1",name:"Curso compartido",module:{name:"Principiante"}}},{course:{id:"course-2",name:"Curso nuevo",module:{name:"Oficial"}}}]) },
       personCourse: { findMany: vi.fn().mockResolvedValue([{id:"completed-1",courseId:"course-1",personRole:{role:{name:"DUEÑO DE PROGRAMA"}}}]) },
     };
@@ -150,7 +150,7 @@ describe("DirectoryRepository assignment scope", () => {
   });
 
   it("activates the development path and copies completion evidence from another role", async () => {
-    const current={id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",developmentExclusionReason:"Sin ruta",status:{code:"ACTIVO"},onboardingStatus:{code:"NO_APLICA"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"}};
+    const current={id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"STANDARD",developmentExclusionReason:null,status:{code:"ACTIVO"},onboardingStatus:{code:"NO_APLICA"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"},maturityModels:[],_count:{courses:0}};
     const tx={
       roleCourse:{findMany:vi.fn().mockResolvedValue([{courseId:"course-1"},{courseId:"course-2"}])},
       personCourse:{findMany:vi.fn().mockResolvedValueOnce([{id:"completed-1",courseId:"course-1",statusId:"completed-status",score:18,startDate:new Date("2026-01-01"),endDate:new Date("2026-02-01")}]).mockResolvedValueOnce([]),create:vi.fn().mockResolvedValue({}),update:vi.fn()},

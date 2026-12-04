@@ -316,11 +316,11 @@ export class DirectoryRepository {
   async activateDevelopmentPath(id:string,modelIds:string[],administratorId:string,teamIds:string[]|null=null){
     const selectedModelIds=[...new Set(modelIds.filter(value=>typeof value==="string"&&Boolean(value.trim())).map(value=>value.trim()))];
     if(!selectedModelIds.length)throw new BadRequestException("Selecciona al menos un modelo de madurez aplicable");
-    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,onboardingStatus:true,person:true,role:true,team:true}});
+    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,onboardingStatus:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
     if(!current)throw new NotFoundException("No se encontró la asignación");
     if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
     if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
-    if(current.developmentPathMode!=="EXEMPT")throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa");
+    if(current.developmentPathMode==="STANDARD"&&current._count.courses>0&&current.maturityModels.length>0)throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa y completa");
     const [models,pendingCourse,pendingOnboarding]=await Promise.all([
       this.prisma.assessmentModel.findMany({where:{id:{in:selectedModelIds},roleId:current.roleId,active:true,versions:{some:{status:"PUBLISHED"}}},select:{id:true,name:true}}),
       this.prisma.catalogValue.findFirst({where:{code:"PENDIENTE",catalog:{code:"ESTADO_PERSONA_CURSO"}}}),
@@ -355,11 +355,11 @@ export class DirectoryRepository {
   }
 
   async previewDevelopmentPath(id:string,teamIds:string[]|null=null){
-    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,person:true,role:true,team:true}});
+    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
     if(!current)throw new NotFoundException("No se encontró la asignación");
     if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
     if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
-    if(current.developmentPathMode!=="EXEMPT")throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa");
+    if(current.developmentPathMode==="STANDARD"&&current._count.courses>0&&current.maturityModels.length>0)throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa y completa");
     const requiredCourses=await this.prisma.roleCourse.findMany({where:{roleId:current.roleId,active:true},select:{course:{select:{id:true,name:true,module:{select:{name:true}}}}},orderBy:{course:{name:"asc"}}});
     const courseIds=requiredCourses.map(item=>item.course.id),completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
     const previous=courseIds.length?await this.prisma.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,personRole:{select:{role:{select:{name:true}}}}}}):[];
