@@ -298,7 +298,7 @@ export function AssignmentsPage() {
   const activationModels = options.maturityModels.filter(
     (item) => item.roleId === activationAssignment?.role.id,
   ).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
-  const needsDevelopmentPathActivation=(assignment:Row)=>assignment.developmentPathMode==="EXEMPT"||assignment._count.courses===0||assignment.maturityModels.length===0;
+  const needsDevelopmentPathActivation=(assignment:Row)=>assignment.developmentPathMode==="EXEMPT"||assignment._count.courses===0;
   function openDevelopmentPathActivation(assignment:Row){
     const candidates=options.maturityModels.filter(item=>item.roleId===assignment.role.id).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
     setActivationAssignment(assignment);
