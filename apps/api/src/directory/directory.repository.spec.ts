@@ -134,4 +134,43 @@ describe("DirectoryRepository assignment scope", () => {
     await expect(repository.updateAssignment("assignment-1", {}, "user-1", ["team-1"]))
       .rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it("previews completed shared courses as recognized for an exempt assignment", async () => {
+    const prisma = {
+      personRole: { findUnique: vi.fn().mockResolvedValue({ id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",status:{code:"ACTIVO"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"} }) },
+      roleCourse: { findMany: vi.fn().mockResolvedValue([{course:{id:"course-1",name:"Curso compartido",module:{name:"Principiante"}}},{course:{id:"course-2",name:"Curso nuevo",module:{name:"Oficial"}}}]) },
+      personCourse: { findMany: vi.fn().mockResolvedValue([{id:"completed-1",courseId:"course-1",personRole:{role:{name:"DUEÑO DE PROGRAMA"}}}]) },
+    };
+    const repository = new DirectoryRepository(prisma as never);
+
+    const result = await repository.previewDevelopmentPath("assignment-1", null);
+
+    expect(result).toEqual(expect.objectContaining({ totalCourses:2,reusedCourses:1,generatedCourses:1 }));
+    expect(result.courses[0]).toEqual(expect.objectContaining({id:"course-1",recognized:true,recognizedFromRole:"DUEÑO DE PROGRAMA"}));
+  });
+
+  it("activates the development path and copies completion evidence from another role", async () => {
+    const current={id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",developmentExclusionReason:"Sin ruta",status:{code:"ACTIVO"},onboardingStatus:{code:"NO_APLICA"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"}};
+    const tx={
+      roleCourse:{findMany:vi.fn().mockResolvedValue([{courseId:"course-1"},{courseId:"course-2"}])},
+      personCourse:{findMany:vi.fn().mockResolvedValueOnce([{id:"completed-1",courseId:"course-1",statusId:"completed-status",score:18,startDate:new Date("2026-01-01"),endDate:new Date("2026-02-01")}]).mockResolvedValueOnce([]),create:vi.fn().mockResolvedValue({}),update:vi.fn()},
+      personRoleAssessmentModel:{updateMany:vi.fn(),upsert:vi.fn()},
+      personRole:{update:vi.fn().mockResolvedValue({...current,developmentPathMode:"STANDARD"})},
+      audit:{create:vi.fn()},
+    };
+    const prisma={
+      personRole:{findUnique:vi.fn().mockResolvedValue(current)},
+      assessmentModel:{findMany:vi.fn().mockResolvedValue([{id:"model-latest",name:"Líder EAD"}])},
+      catalogValue:{findFirst:vi.fn().mockResolvedValueOnce({id:"pending-course"}).mockResolvedValueOnce({id:"pending-onboarding"})},
+      $transaction:vi.fn(async(callback:(client:typeof tx)=>unknown)=>callback(tx)),
+    };
+    const repository = new DirectoryRepository(prisma as never);
+
+    const result=await repository.activateDevelopmentPath("assignment-1",["model-latest"],"admin-1",null);
+
+    expect(result).toEqual(expect.objectContaining({reusedCourses:1,generatedCourses:1,developmentPathMode:"STANDARD"}));
+    expect(tx.personCourse.create).toHaveBeenCalledWith({data:expect.objectContaining({courseId:"course-1",statusId:"completed-status",recognizedFromId:"completed-1"})});
+    expect(tx.personCourse.create).toHaveBeenCalledWith({data:expect.objectContaining({courseId:"course-2",statusId:"pending-course"})});
+    expect(tx.personRole.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({developmentPathMode:"STANDARD",developmentExclusionReason:null,onboardingStatusId:"pending-onboarding"})}));
+  });
 });

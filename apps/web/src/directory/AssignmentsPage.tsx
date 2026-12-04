@@ -16,10 +16,12 @@ type RoleOption = Option & { modelCount:number };
 type Row = {
   id: string;
   person: { id: string; names: string; dni: string; company: { name: string } };
-  role: { name: string };
+  role: { id: string; name: string };
   team: { id: string; sourceId: string; program: { name: string } };
   status: { id: string; name: string };
   onboardingStatus: { id: string; name: string };
+  developmentPathMode: "STANDARD" | "EXEMPT";
+  developmentExclusionReason: string | null;
   maturityModels: { assessmentModel: { id: string; name: string } }[];
   startDate: string | null;
   endDate: string | null;
@@ -38,6 +40,13 @@ type MaturityModel = {
   roleId: string;
   label: string;
   version: string | null;
+  publishedAt: string | null;
+};
+type DevelopmentPathPreview = {
+  totalCourses:number;
+  reusedCourses:number;
+  generatedCourses:number;
+  courses:{id:string;name:string;module:string;recognized:boolean;recognizedFromRole:string|null}[];
 };
 type Options = {
   people: Option[];
@@ -113,7 +122,14 @@ export function AssignmentsPage() {
     [developmentDetail, setDevelopmentDetail] = useState(""),
     [createError, setCreateError] = useState<CreateError | null>(null),
     [successToast, setSuccessToast] = useState(""),
+    [successTitle, setSuccessTitle] = useState("Asignación creada correctamente"),
     [highlightedAssignmentId, setHighlightedAssignmentId] = useState(""),
+    [activationAssignment, setActivationAssignment] = useState<Row | null>(null),
+    [activationModelIds, setActivationModelIds] = useState<string[]>([]),
+    [activationPreview, setActivationPreview] = useState<DevelopmentPathPreview | null>(null),
+    [activationPreviewError, setActivationPreviewError] = useState(""),
+    [activationPreviewLoading, setActivationPreviewLoading] = useState(false),
+    [activationSaving, setActivationSaving] = useState(false),
     [saving, setSaving] = useState(false);
   const pageSize = 25,
     isAdmin = demoProfile === "ADMIN" || demoProfile === "SYSTEM";
@@ -265,6 +281,7 @@ export function AssignmentsPage() {
         ? "El rol fue asignado sin ruta de desarrollo; no generará cursos ni evaluaciones de madurez."
         : `${body.generatedCourses ?? 0} curso(s) pendiente(s) y ${body.reusedCourses ?? 0} curso(s) reconocido(s).`,
     );
+    setSuccessTitle("Asignación creada correctamente");
     setShowCreate(false);
     setPersonId("");
     setRoleId("");
@@ -278,6 +295,48 @@ export function AssignmentsPage() {
   const applicableModels = options.maturityModels.filter(
     (item) => item.roleId === roleId,
   );
+  const activationModels = options.maturityModels.filter(
+    (item) => item.roleId === activationAssignment?.role.id,
+  ).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
+  function openDevelopmentPathActivation(assignment:Row){
+    const candidates=options.maturityModels.filter(item=>item.roleId===assignment.role.id).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
+    setActivationAssignment(assignment);
+    setActivationModelIds(candidates[0]?[candidates[0].id]:[]);
+    setActivationPreview(null);
+    setActivationPreviewError("");
+  }
+  useEffect(()=>{
+    if(!activationAssignment)return;
+    const controller=new AbortController();
+    setActivationPreviewLoading(true);
+    fetch(`${apiUrl}/api/person-role-assignments/${activationAssignment.id}/development-path-preview`,{headers:demoHeaders,signal:controller.signal})
+      .then(async response=>{const body=await response.json().catch(()=>({}));if(!response.ok)throw new Error(typeof body.message==="string"?body.message:"No se pudo calcular la convalidación.");return body as DevelopmentPathPreview})
+      .then(body=>{setActivationPreview(body);setActivationPreviewError("")})
+      .catch((reason:Error)=>{if(reason.name!=="AbortError")setActivationPreviewError(reason.message)})
+      .finally(()=>setActivationPreviewLoading(false));
+    return()=>controller.abort();
+  },[activationAssignment]);
+  async function activateDevelopmentPath() {
+    if (!activationAssignment || !activationModelIds.length) return;
+    setActivationSaving(true);
+    setMessage("");
+    const response = await fetch(`${apiUrl}/api/person-role-assignments/${activationAssignment.id}/activate-development-path`, {
+      method: "POST",
+      headers: { ...demoHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ modelIds: activationModelIds }),
+    });
+    const body = await response.json().catch(() => ({}));
+    setActivationSaving(false);
+    if (!response.ok) {
+      setMessage(typeof body.message === "string" ? body.message : "No se pudo activar la ruta de desarrollo.");
+      return;
+    }
+    setSuccessTitle("Ruta de desarrollo activada");
+    setSuccessToast(`${body.reusedCourses ?? 0} curso(s) convalidado(s) y ${body.generatedCourses ?? 0} curso(s) pendiente(s). La madurez quedó habilitada con ${body.modelCount ?? 0} modelo(s).`);
+    setActivationAssignment(null);
+    setActivationModelIds([]);
+    await load();
+  }
   const visible = useMemo(
     () =>
       [...rows].sort(
@@ -358,7 +417,7 @@ export function AssignmentsPage() {
     >
       {successToast && (
         <div role="status" aria-live="polite" className="fixed right-5 top-5 z-[100] max-w-md rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-4 font-semibold text-emerald-900 shadow-xl">
-          <strong className="block">Asignación creada correctamente</strong>
+          <strong className="block">{successTitle}</strong>
           <span className="mt-1 block text-sm font-normal">{successToast}</span>
         </div>
       )}
@@ -465,6 +524,37 @@ export function AssignmentsPage() {
           </button>
         )}
       </div>
+      {activationAssignment && (
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/55 p-4" role="dialog" aria-modal="true" aria-labelledby="activate-development-path-title">
+          <section className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-sm font-bold uppercase tracking-wider text-red-700">Academia y madurez</p>
+                <h2 id="activate-development-path-title" className="mt-1 text-2xl font-bold">Activar ruta de desarrollo</h2>
+                <p className="mt-2 text-slate-600">{activationAssignment.person.names} · {activationAssignment.role.name} · {activationAssignment.team.program.name}</p>
+              </div>
+              <button onClick={()=>{setActivationAssignment(null);setActivationModelIds([]);setActivationPreview(null)}} className="rounded-lg px-3 py-2 text-xl text-slate-500" aria-label="Cerrar">×</button>
+            </div>
+            <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+              Los cursos iguales que la persona ya haya terminado en otros roles se convalidarán automáticamente. Los demás se crearán como pendientes. La madurez inicia de forma independiente para este rol.
+            </div>
+            <section className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="font-bold">Modelos de madurez aplicables <span className="text-red-700">*</span></p>
+              {activationModels.length ? <div className="mt-3 space-y-2">{activationModels.map((model,index)=><label key={model.id} className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border p-3 ${index===0?"border-emerald-300 bg-emerald-50":"bg-white"}`}><span><input type="checkbox" checked={activationModelIds.includes(model.id)} onChange={event=>setActivationModelIds(current=>event.target.checked?[...current,model.id]:current.filter(id=>id!==model.id))} className="mr-3 size-4"/><strong>{model.label}</strong>{index===0&&<span className="ml-2 rounded-full bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-800">Recomendado</span>}</span><span className="text-right"><small className="block text-slate-600">{model.version??"Sin versión"}</small><small className="text-slate-400">{model.publishedAt?new Date(model.publishedAt).toLocaleDateString("es-PE"):"Publicado"}</small></span></label>)}</div>:<p className="mt-2 font-semibold text-amber-800">Este rol no tiene un modelo de madurez publicado. Debe publicarse uno antes de activar la ruta.</p>}
+            </section>
+            <section className="mt-5 rounded-xl border border-slate-200 bg-white p-4">
+              <p className="font-bold">Simulación de la ruta</p>
+              {activationPreviewLoading&&<p className="mt-2 text-sm text-slate-500">Calculando cursos compartidos…</p>}
+              {activationPreviewError&&<p className="mt-2 text-sm font-semibold text-red-700">{activationPreviewError}</p>}
+              {activationPreview&&<><div className="mt-3 grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-100 p-3"><small className="text-slate-500">Cursos requeridos</small><strong className="mt-1 block text-xl">{activationPreview.totalCourses}</strong></div><div className="rounded-lg bg-emerald-50 p-3"><small className="text-emerald-700">Convalidados</small><strong className="mt-1 block text-xl text-emerald-800">{activationPreview.reusedCourses}</strong></div><div className="rounded-lg bg-amber-50 p-3"><small className="text-amber-700">Pendientes</small><strong className="mt-1 block text-xl text-amber-800">{activationPreview.generatedCourses}</strong></div></div>{activationPreview.courses.some(course=>course.recognized)&&<details className="mt-3 rounded-lg border p-3"><summary className="cursor-pointer font-semibold">Ver cursos convalidados</summary><ul className="mt-2 space-y-1 text-sm text-slate-600">{activationPreview.courses.filter(course=>course.recognized).map(course=><li key={course.id}>• {course.name} <span className="text-slate-400">({course.recognizedFromRole})</span></li>)}</ul></details>}</>}
+            </section>
+            <div className="mt-6 flex justify-end gap-3 border-t pt-5">
+              <button onClick={()=>{setActivationAssignment(null);setActivationModelIds([]);setActivationPreview(null)}} className="rounded-xl px-5 py-3 font-bold text-slate-600">Cancelar</button>
+              <button disabled={!activationModelIds.length||activationSaving||activationPreviewLoading||!activationPreview} onClick={()=>void activateDevelopmentPath()} className="brand-action rounded-xl px-6 py-3 font-bold disabled:opacity-40">{activationSaving?"Activando…":"Activar y convalidar"}</button>
+            </div>
+          </section>
+        </div>
+      )}
       {showCreate && (
         <div
           className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/55 p-4"
@@ -765,7 +855,12 @@ export function AssignmentsPage() {
                   </dt>
                   <dd className="mt-1 font-semibold">{x._count.courses}</dd>
                 </div>
+                <div>
+                  <dt className="text-xs font-bold uppercase text-slate-400">Ruta</dt>
+                  <dd className="mt-1 font-semibold">{x.developmentPathMode === "STANDARD" ? "Con ruta" : "Sin ruta"}</dd>
+                </div>
               </dl>
+              {capability?.canEdit && x.developmentPathMode === "EXEMPT" && <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="mt-4 w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 font-bold text-red-700">Activar ruta</button>}
             </article>
           ))}
         </div>
@@ -802,6 +897,8 @@ export function AssignmentsPage() {
                 <th>Estado</th>
                 <th>Onboarding</th>
                 <th>Cursos</th>
+                <th>Ruta</th>
+                <th>Acción</th>
               </tr>
             </thead>
             <tbody>
@@ -835,6 +932,8 @@ export function AssignmentsPage() {
                   <td>{x.status.name}</td>
                   <td>{x.onboardingStatus.name}</td>
                   <td>{x._count.courses}</td>
+                  <td>{x.developmentPathMode === "STANDARD" ? "Con ruta" : "Sin ruta"}</td>
+                  <td>{capability?.canEdit && x.developmentPathMode === "EXEMPT" ? <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700">Activar ruta</button> : <span className="text-slate-400">—</span>}</td>
                 </tr>
               ))}
             </tbody>
