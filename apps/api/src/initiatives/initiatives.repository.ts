@@ -31,6 +31,7 @@ export class InitiativesRepository{
   const level=await this.prisma.catalogValue.findFirst({where:{id:levelId,catalog:{code:"NIVEL_OBJETIVO"}},select:{code:true}});if(!level)throw new BadRequestException("El nivel seleccionado no es válido");
   let objectiveId=requestedObjectiveId,keyResultId=requestedKeyResultId;
   if(isInternal&&objectiveId){const selected=await this.prisma.objective.findUnique({where:{id:objectiveId},select:{isSystemPlaceholder:true}});if(selected?.isSystemPlaceholder){objectiveId=null;keyResultId=null}}
+  if(isInternal&&!objectiveId)keyResultId=null;
   if(keyResultId&&!objectiveId)throw new BadRequestException("Selecciona un objetivo antes de asociar un resultado clave");
   const alignmentChanged=!current||current.teamId!==teamId||current.objectiveId!==objectiveId||current.keyResultId!==keyResultId||current.year!==year||current.levelId!==levelId||current.focusAreaId!==focusAreaId||current.cycleId!==cycleId;
   if(alignmentChanged&&["PROGRAMA","NEGOCIO"].includes(level.code)&&level.code!==team.strategicType)throw new BadRequestException("El equipo no corresponde al nivel seleccionado");

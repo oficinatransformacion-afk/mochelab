@@ -53,7 +53,7 @@ describe("InitiativesRepository responsables", () => {
     };
     const repository = new InitiativesRepository(prisma as never);
 
-    const result=await (repository as any).validate({companyId:"company-1",year:2026,cycleId:"cycle",focusAreaId:"focus",levelId:"level",teamId:"team-1",typeId:"internal",executionAreaId:"execution",objectiveId:"",keyResultId:""});
+    const result=await (repository as any).validate({companyId:"company-1",year:2026,cycleId:"cycle",focusAreaId:"focus",levelId:"level",teamId:"team-1",typeId:"internal",executionAreaId:"execution",objectiveId:"",keyResultId:"legacy-key-result"});
 
     expect(result).toEqual(expect.objectContaining({isInternal:true,programId:"program-1",objectiveId:null,keyResultId:null}));
     expect(prisma.objective.findFirst).not.toHaveBeenCalled();
