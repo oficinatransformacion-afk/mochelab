@@ -89,6 +89,12 @@ export class DirectoryController {
   @RequirePermission("ASIGNACIONES","edit") @Patch("person-role-assignments/:id")
   async updateAssignment(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){const identity=profileCode(profile);return this.repository.updateAssignment(id,body,await this.access.getUserId(identity,email),await this.access.getTeamScope(identity,email))}
 
+  @RequirePermission("ASIGNACIONES","edit") @Post("person-role-assignments/:id/activate-development-path")
+  async activateDevelopmentPath(@Param("id") id:string,@Body() body:{modelIds?:string[]},@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){const identity=profileCode(profile);return this.repository.activateDevelopmentPath(id,Array.isArray(body.modelIds)?body.modelIds:[],await this.access.getUserId(identity,email),await this.access.getTeamScope(identity,email))}
+
+  @RequirePermission("ASIGNACIONES","edit") @Get("person-role-assignments/:id/development-path-preview")
+  async previewDevelopmentPath(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.previewDevelopmentPath(id,await this.scope(profile,email))}
+
   @RequirePermission("ASIGNACIONES","view") @Get("person-role-assignments")
   async listAssignments(@Query("search") search?:string,@Query("teamIds") teamIds?:string,@Query("roleIds") roleIds?:string,@Query("statusIds") statusIds?:string,@Query("statusCodes") statusCodes?:string,@Query("onboardingStatusIds") onboardingStatusIds?:string,@Query("developmentPathModes") developmentPathModes?:string,@Query("page") page?:string,@Query("pageSize") pageSize?:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.listAssignments({search,teamIds:this.ids(teamIds),roleIds:this.ids(roleIds),statusIds:this.ids(statusIds),statusCodes:this.ids(statusCodes),onboardingStatusIds:this.ids(onboardingStatusIds),developmentPathModes:this.ids(developmentPathModes),page:page?Number(page):undefined,pageSize:Number(pageSize)||25},await this.scope(profile,email))}
 

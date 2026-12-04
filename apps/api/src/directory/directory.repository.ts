@@ -197,7 +197,7 @@ export class DirectoryRepository {
       this.prisma.role.findMany({where:{status:{code:"ACTIVO"}}, orderBy: { name: "asc" } }),
       this.prisma.team.findMany({where:{status:{code:"ACTIVO"},id:teamIds===null?undefined:{in:teamIds}}, include: { program: true }, orderBy: { sourceId: "asc" } }),
       this.prisma.catalogValue.findMany({where:{active:true,catalog:{code:{in:["ESTADO_ASIGNACION","ESTADO_ONBOARDING","MOTIVO_SIN_RUTA_DESARROLLO"]}}},include:{catalog:true},orderBy:{sortOrder:"asc"}}),
-      this.prisma.assessmentModel.findMany({where:{active:true,versions:{some:{status:"PUBLISHED"}}},include:{role:{select:{id:true,name:true}},versions:{where:{status:"PUBLISHED"},select:{id:true,version:true}}},orderBy:[{role:{name:"asc"}},{name:"asc"}]}),
+      this.prisma.assessmentModel.findMany({where:{active:true,versions:{some:{status:"PUBLISHED"}}},include:{role:{select:{id:true,name:true}},versions:{where:{status:"PUBLISHED"},select:{id:true,version:true,publishedAt:true},orderBy:[{publishedAt:"desc"},{version:"desc"}]}},orderBy:[{role:{name:"asc"}},{name:"asc"}]}),
     ]);
     return {
       people: people.map((item) => ({ id: item.id, label: [item.names,item.dni,item.company.name,item.email].filter(Boolean).join(" · ") })),
@@ -206,7 +206,7 @@ export class DirectoryRepository {
       assignmentStatuses:values.filter(item=>item.catalog.code==="ESTADO_ASIGNACION").map(item=>({id:item.id,label:item.name,code:item.code})),
       onboardingStatuses:values.filter(item=>item.catalog.code==="ESTADO_ONBOARDING").map(item=>({id:item.id,label:item.name,code:item.code})),
       developmentExclusionReasons:values.filter(item=>item.catalog.code==="MOTIVO_SIN_RUTA_DESARROLLO").map(item=>({id:item.id,label:item.name,code:item.code})),
-      maturityModels:models.map(item=>({id:item.id,roleId:item.role.id,label:item.name,version:item.versions[0]?.version??null})),
+      maturityModels:models.map(item=>({id:item.id,roleId:item.role.id,label:item.name,version:item.versions[0]?.version??null,publishedAt:item.versions[0]?.publishedAt?.toISOString()??null})).sort((a,b)=>a.roleId.localeCompare(b.roleId)||String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true})),
     };
   }
 
@@ -311,5 +311,60 @@ export class DirectoryRepository {
     const requestedEnd=typeof input.endDate==="string"&&input.endDate?new Date(input.endDate):null;
     const active=status.code==="ACTIVO";const endDate=active?null:requestedEnd;if(!active&&!endDate)throw new BadRequestException("La fecha de fin es obligatoria al cerrar una asignación");if(startDate&&endDate&&endDate<startDate)throw new BadRequestException("La fecha de fin no puede ser anterior a la fecha de inicio");
     return this.prisma.$transaction(async tx=>{const updated=await tx.personRole.update({where:{id},data:{statusId,onboardingStatusId,startDate,endDate}});const action=active&&current.status.code!=="ACTIVO"?"REACTIVATE":"UPDATE";await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action,entity:"PERSON_ROLE",recordId:id,oldValue:this.snapshot(current),newValue:this.snapshot(updated),result:"OK",origin:"WEB"}});if(current.status.code!==status.code){const detail=await tx.personRole.findUniqueOrThrow({where:{id},include:{person:true,role:true,team:true}});const eventType=active?"ROLE_REACTIVATED":"ROLE_CLOSED";await tx.communication.create({data:{eventType,recipient:detail.person.email,subject:active?`Rol reactivado: ${detail.role.name}`:`Rol cerrado: ${detail.role.name}`,templateCode:eventType,variables:{personName:detail.person.names,roleName:detail.role.name,teamCode:detail.team.sourceId,endDate:endDate?.toISOString().slice(0,10)??null},status:detail.person.email?"PENDIENTE":"OMITIDA_SIN_CORREO",source:"AUTOMATICA",dedupeKey:`${eventType}:${id}:${Date.now()}`,personRoleId:id,requestedById:administratorId}})}return updated});
+  }
+
+  async activateDevelopmentPath(id:string,modelIds:string[],administratorId:string,teamIds:string[]|null=null){
+    const selectedModelIds=[...new Set(modelIds.filter(value=>typeof value==="string"&&Boolean(value.trim())).map(value=>value.trim()))];
+    if(!selectedModelIds.length)throw new BadRequestException("Selecciona al menos un modelo de madurez aplicable");
+    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,onboardingStatus:true,person:true,role:true,team:true}});
+    if(!current)throw new NotFoundException("No se encontró la asignación");
+    if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
+    if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
+    if(current.developmentPathMode!=="EXEMPT")throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa");
+    const [models,pendingCourse,pendingOnboarding]=await Promise.all([
+      this.prisma.assessmentModel.findMany({where:{id:{in:selectedModelIds},roleId:current.roleId,active:true,versions:{some:{status:"PUBLISHED"}}},select:{id:true,name:true}}),
+      this.prisma.catalogValue.findFirst({where:{code:"PENDIENTE",catalog:{code:"ESTADO_PERSONA_CURSO"}}}),
+      this.prisma.catalogValue.findFirst({where:{code:"PENDIENTE",catalog:{code:"ESTADO_ONBOARDING"}}}),
+    ]);
+    if(models.length!==selectedModelIds.length)throw new BadRequestException("Uno o más modelos no están publicados o no corresponden al rol de la asignación");
+    if(!pendingCourse||!pendingOnboarding)throw new BadRequestException("No se encontró la configuración requerida para activar la ruta");
+    return this.prisma.$transaction(async tx=>{
+      const requiredCourses=await tx.roleCourse.findMany({where:{roleId:current.roleId,active:true},select:{courseId:true}});
+      const courseIds=requiredCourses.map(item=>item.courseId),completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
+      const [previous,currentCourses]=await Promise.all([
+        courseIds.length?tx.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,statusId:true,score:true,startDate:true,endDate:true}}):Promise.resolve([]),
+        courseIds.length?tx.personCourse.findMany({where:{personRoleId:id,courseId:{in:courseIds}},select:{id:true,courseId:true,status:{select:{code:true}}}}):Promise.resolve([]),
+      ]);
+      const recognized=new Map<string,(typeof previous)[number]>();for(const item of previous)if(!recognized.has(item.courseId))recognized.set(item.courseId,item);
+      const existingByCourse=new Map(currentCourses.map(item=>[item.courseId,item]));
+      for(const courseId of courseIds){
+        const prior=recognized.get(courseId),existing=existingByCourse.get(courseId);
+        if(existing){
+          if(prior&&!completedCodes.includes(existing.status.code))await tx.personCourse.update({where:{id:existing.id},data:{statusId:prior.statusId,score:prior.score,startDate:prior.startDate,endDate:prior.endDate,recognizedFromId:prior.id}});
+          continue;
+        }
+        await tx.personCourse.create({data:prior?{personRoleId:id,courseId,statusId:prior.statusId,score:prior.score,startDate:prior.startDate,endDate:prior.endDate,recognizedFromId:prior.id}:{personRoleId:id,courseId,statusId:pendingCourse.id}});
+      }
+      await tx.personRoleAssessmentModel.updateMany({where:{personRoleId:id},data:{active:false}});
+      for(const assessmentModelId of selectedModelIds)await tx.personRoleAssessmentModel.upsert({where:{personRoleId_assessmentModelId:{personRoleId:id,assessmentModelId}},create:{personRoleId:id,assessmentModelId,assignedById:administratorId},update:{active:true,assignedAt:new Date(),assignedById:administratorId}});
+      const updated=await tx.personRole.update({where:{id},data:{developmentPathMode:"STANDARD",developmentExclusionReason:null,developmentPathChangedAt:new Date(),developmentPathChangedBy:administratorId,onboardingStatusId:pendingOnboarding.id}});
+      const reusedCourses=courseIds.filter(courseId=>recognized.has(courseId)).length,generatedCourses=courseIds.length-reusedCourses;
+      await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"ACTIVATE_DEVELOPMENT_PATH",entity:"PERSON_ROLE",recordId:id,oldValue:this.snapshot(current),newValue:{...this.snapshot(updated),modelIds:selectedModelIds,reusedCourses,generatedCourses,totalCourses:courseIds.length},result:"OK",origin:"WEB"}});
+      return{id,personName:current.person.names,roleName:current.role.name,teamName:current.team.name,totalCourses:courseIds.length,reusedCourses,generatedCourses,modelCount:selectedModelIds.length,developmentPathMode:updated.developmentPathMode};
+    });
+  }
+
+  async previewDevelopmentPath(id:string,teamIds:string[]|null=null){
+    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,person:true,role:true,team:true}});
+    if(!current)throw new NotFoundException("No se encontró la asignación");
+    if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
+    if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
+    if(current.developmentPathMode!=="EXEMPT")throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa");
+    const requiredCourses=await this.prisma.roleCourse.findMany({where:{roleId:current.roleId,active:true},select:{course:{select:{id:true,name:true,module:{select:{name:true}}}}},orderBy:{course:{name:"asc"}}});
+    const courseIds=requiredCourses.map(item=>item.course.id),completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
+    const previous=courseIds.length?await this.prisma.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,personRole:{select:{role:{select:{name:true}}}}}}):[];
+    const recognized=new Map<string,(typeof previous)[number]>();for(const item of previous)if(!recognized.has(item.courseId))recognized.set(item.courseId,item);
+    const courses=requiredCourses.map(item=>({id:item.course.id,name:item.course.name,module:item.course.module.name,recognized:recognized.has(item.course.id),recognizedFromRole:recognized.get(item.course.id)?.personRole.role.name??null}));
+    return{assignmentId:id,personName:current.person.names,roleName:current.role.name,teamName:current.team.name,totalCourses:courses.length,reusedCourses:courses.filter(item=>item.recognized).length,generatedCourses:courses.filter(item=>!item.recognized).length,courses};
   }
 }
