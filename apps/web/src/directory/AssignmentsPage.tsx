@@ -16,7 +16,7 @@ type RoleOption = Option & { modelCount:number };
 type Row = {
   id: string;
   person: { id: string; names: string; dni: string; company: { name: string } };
-  role: { id: string; name: string };
+  role: { id: string; name: string; roleCourses:{courseId:string}[] };
   team: { id: string; sourceId: string; program: { name: string } };
   status: { id: string; name: string };
   onboardingStatus: { id: string; name: string };
@@ -26,6 +26,7 @@ type Row = {
   startDate: string | null;
   endDate: string | null;
   _count: { courses: number };
+  courses:{courseId:string}[];
 };
 type Result = { id: string; ok: boolean; message: string };
 type CreateError = {
@@ -44,9 +45,11 @@ type MaturityModel = {
 };
 type DevelopmentPathPreview = {
   totalCourses:number;
+  existingCourses:number;
+  missingCourses:number;
   reusedCourses:number;
   generatedCourses:number;
-  courses:{id:string;name:string;module:string;recognized:boolean;recognizedFromRole:string|null}[];
+  courses:{id:string;name:string;module:string;alreadyAssigned:boolean;recognized:boolean;recognizedFromRole:string|null}[];
 };
 type Options = {
   people: Option[];
@@ -298,7 +301,7 @@ export function AssignmentsPage() {
   const activationModels = options.maturityModels.filter(
     (item) => item.roleId === activationAssignment?.role.id,
   ).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
-  const needsDevelopmentPathActivation=(assignment:Row)=>assignment.developmentPathMode==="EXEMPT"||assignment._count.courses===0;
+  const needsDevelopmentPathActivation=(assignment:Row)=>assignment.developmentPathMode==="EXEMPT"||assignment.role.roleCourses.some(required=>!assignment.courses.some(course=>course.courseId===required.courseId));
   function openDevelopmentPathActivation(assignment:Row){
     const candidates=options.maturityModels.filter(item=>item.roleId===assignment.role.id).sort((a,b)=>String(b.publishedAt??"").localeCompare(String(a.publishedAt??""))||String(b.version??"").localeCompare(String(a.version??""),"es",{numeric:true}));
     setActivationAssignment(assignment);
@@ -547,11 +550,11 @@ export function AssignmentsPage() {
               <p className="font-bold">Simulación de la ruta</p>
               {activationPreviewLoading&&<p className="mt-2 text-sm text-slate-500">Calculando cursos compartidos…</p>}
               {activationPreviewError&&<p className="mt-2 text-sm font-semibold text-red-700">{activationPreviewError}</p>}
-              {activationPreview&&<><div className="mt-3 grid gap-3 sm:grid-cols-3"><div className="rounded-lg bg-slate-100 p-3"><small className="text-slate-500">Cursos requeridos</small><strong className="mt-1 block text-xl">{activationPreview.totalCourses}</strong></div><div className="rounded-lg bg-emerald-50 p-3"><small className="text-emerald-700">Convalidados</small><strong className="mt-1 block text-xl text-emerald-800">{activationPreview.reusedCourses}</strong></div><div className="rounded-lg bg-amber-50 p-3"><small className="text-amber-700">Pendientes</small><strong className="mt-1 block text-xl text-amber-800">{activationPreview.generatedCourses}</strong></div></div>{activationPreview.courses.some(course=>course.recognized)&&<details className="mt-3 rounded-lg border p-3"><summary className="cursor-pointer font-semibold">Ver cursos convalidados</summary><ul className="mt-2 space-y-1 text-sm text-slate-600">{activationPreview.courses.filter(course=>course.recognized).map(course=><li key={course.id}>• {course.name} <span className="text-slate-400">({course.recognizedFromRole})</span></li>)}</ul></details>}</>}
+              {activationPreview&&<><div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><div className="rounded-lg bg-slate-100 p-3"><small className="text-slate-500">Cursos requeridos</small><strong className="mt-1 block text-xl">{activationPreview.totalCourses}</strong></div><div className="rounded-lg bg-blue-50 p-3"><small className="text-blue-700">Ya asignados</small><strong className="mt-1 block text-xl text-blue-800">{activationPreview.existingCourses}</strong></div><div className="rounded-lg bg-emerald-50 p-3"><small className="text-emerald-700">A convalidar</small><strong className="mt-1 block text-xl text-emerald-800">{activationPreview.reusedCourses}</strong></div><div className="rounded-lg bg-amber-50 p-3"><small className="text-amber-700">Nuevos pendientes</small><strong className="mt-1 block text-xl text-amber-800">{activationPreview.generatedCourses}</strong></div></div><p className="mt-3 text-sm text-slate-600">Se incorporarán {activationPreview.missingCourses} curso(s) faltante(s) de la malla vigente.</p>{activationPreview.courses.some(course=>course.recognized)&&<details className="mt-3 rounded-lg border p-3"><summary className="cursor-pointer font-semibold">Ver cursos a convalidar</summary><ul className="mt-2 space-y-1 text-sm text-slate-600">{activationPreview.courses.filter(course=>course.recognized).map(course=><li key={course.id}>• {course.name} <span className="text-slate-400">({course.recognizedFromRole})</span></li>)}</ul></details>}</>}
             </section>
             <div className="mt-6 flex justify-end gap-3 border-t pt-5">
               <button onClick={()=>{setActivationAssignment(null);setActivationModelIds([]);setActivationPreview(null)}} className="rounded-xl px-5 py-3 font-bold text-slate-600">Cancelar</button>
-              <button disabled={!activationModelIds.length||activationSaving||activationPreviewLoading||!activationPreview} onClick={()=>void activateDevelopmentPath()} className="brand-action rounded-xl px-6 py-3 font-bold disabled:opacity-40">{activationSaving?"Activando…":"Activar y convalidar"}</button>
+              <button disabled={!activationModelIds.length||activationSaving||activationPreviewLoading||!activationPreview} onClick={()=>void activateDevelopmentPath()} className="brand-action rounded-xl px-6 py-3 font-bold disabled:opacity-40">{activationSaving?"Procesando…":activationAssignment?.developmentPathMode==="EXEMPT"?"Activar y convalidar":"Completar y convalidar"}</button>
             </div>
           </section>
         </div>

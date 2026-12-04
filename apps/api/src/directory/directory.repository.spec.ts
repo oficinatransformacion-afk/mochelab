@@ -139,7 +139,7 @@ describe("DirectoryRepository assignment scope", () => {
     const prisma = {
       personRole: { findUnique: vi.fn().mockResolvedValue({ id:"assignment-1",personId:"person-1",roleId:"role-lead",teamId:"team-1",developmentPathMode:"EXEMPT",status:{code:"ACTIVO"},person:{names:"María José"},role:{name:"LIDER EAD"},team:{name:"EAD Mango Fresco"},maturityModels:[],_count:{courses:0} }) },
       roleCourse: { findMany: vi.fn().mockResolvedValue([{course:{id:"course-1",name:"Curso compartido",module:{name:"Principiante"}}},{course:{id:"course-2",name:"Curso nuevo",module:{name:"Oficial"}}}]) },
-      personCourse: { findMany: vi.fn().mockResolvedValue([{id:"completed-1",courseId:"course-1",personRole:{role:{name:"DUEÑO DE PROGRAMA"}}}]) },
+      personCourse: { findMany: vi.fn().mockResolvedValueOnce([{id:"completed-1",courseId:"course-1",personRole:{role:{name:"DUEÑO DE PROGRAMA"}}}]).mockResolvedValueOnce([]) },
     };
     const repository = new DirectoryRepository(prisma as never);
 
@@ -181,6 +181,8 @@ describe("DirectoryRepository assignment scope", () => {
         developmentPathMode:"STANDARD",status:{code:"ACTIVO"},person:{names:"Carlos Alberto"},
         role:{name:"SPONSOR"},team:{name:"EAD Arándano"},maturityModels:[],_count:{courses:23},
       })},
+      roleCourse:{findMany:vi.fn().mockResolvedValue([{course:{id:"course-1",name:"Curso vigente",module:{name:"Postulante"}}}])},
+      personCourse:{findMany:vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{courseId:"course-1",status:{code:"TERMINADO"}}])},
     };
     const repository = new DirectoryRepository(prisma as never);
 
