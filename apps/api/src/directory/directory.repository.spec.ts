@@ -173,4 +173,18 @@ describe("DirectoryRepository assignment scope", () => {
     expect(tx.personCourse.create).toHaveBeenCalledWith({data:expect.objectContaining({courseId:"course-2",statusId:"pending-course"})});
     expect(tx.personRole.update).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({developmentPathMode:"STANDARD",developmentExclusionReason:null,onboardingStatusId:"pending-onboarding"})}));
   });
+
+  it("treats a standard assignment with generated courses as a complete route even without migrated model links", async () => {
+    const prisma={
+      personRole:{findUnique:vi.fn().mockResolvedValue({
+        id:"assignment-1",personId:"person-1",roleId:"role-sponsor",teamId:"team-1",
+        developmentPathMode:"STANDARD",status:{code:"ACTIVO"},person:{names:"Carlos Alberto"},
+        role:{name:"SPONSOR"},team:{name:"EAD Arándano"},maturityModels:[],_count:{courses:23},
+      })},
+    };
+    const repository = new DirectoryRepository(prisma as never);
+
+    await expect(repository.previewDevelopmentPath("assignment-1",null))
+      .rejects.toThrow("La asignación ya tiene una ruta de desarrollo activa y completa");
+  });
 });
