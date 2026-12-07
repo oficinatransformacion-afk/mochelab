@@ -36,6 +36,34 @@ describe("InitiativesRepository responsables", () => {
     await expect((repository as any).resolveResponsibles({ productOwnerPersonRoleId: "owner-id", sponsorPersonRoleId: "not-sponsor-id" }, "team-id")).rejects.toThrow("El responsable no corresponde al rol SPONSOR");
   });
 
+  it("conserva al Dueño de Producto histórico inactivo de una iniciativa cerrada", async () => {
+    const prisma = {
+      personRole: {
+        findFirst: vi.fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({ person: { names: "Dueño histórico" }, role: { name: "DUEÑO DE PRODUCTO" } }),
+      },
+    };
+    const repository = new InitiativesRepository(prisma as never);
+
+    const result = await (repository as any).resolveResponsibles(
+      { productOwnerPersonRoleId: "inactive-owner-id" },
+      "team-id",
+      new Map([["inactive-owner-id", "PRODUCT_OWNER"]]),
+    );
+
+    expect(result.rows).toEqual([{ personRoleId: "inactive-owner-id", responsibilityType: "PRODUCT_OWNER" }]);
+    expect(result.legacy.productOwner).toBe("Dueño histórico");
+    expect(prisma.personRole.findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  it("rechaza una asignación inactiva nueva", async () => {
+    const prisma = { personRole: { findFirst: vi.fn().mockResolvedValue(null) } };
+    const repository = new InitiativesRepository(prisma as never);
+
+    await expect((repository as any).resolveResponsibles({ productOwnerPersonRoleId: "inactive-owner-id" }, "team-id")).rejects.toThrow("El responsable no corresponde al rol DUEÑO DE PRODUCTO");
+  });
+
   it("permite Gestión interna sin objetivo ni resultado clave", async () => {
     const catalogValues=[
       {id:"cycle",code:"Q4",catalog:{code:"CICLO"}},
