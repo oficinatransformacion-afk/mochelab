@@ -19,4 +19,23 @@ describe("AcademyRepository learning routes",()=>{
     expect(route).toEqual(expect.objectContaining({total:2,completed:1,pending:1,progress:50,situation:"EN_PROGRESO"}));
     expect(route.courses[1]).toEqual(expect.objectContaining({id:"course-2",statusCode:"PENDIENTE"}));
   });
+
+  it("keeps a route-less assignment at zero while exposing its individually loaded courses for detail",async()=>{
+    const prisma={personRole:{findMany:vi.fn().mockResolvedValue([{
+      id:"assignment-without-route",personId:"person-1",person:{names:"Rosmer",dni:"44277195",company:{name:"DANPER TRUJILLO SAC"}},
+      role:{name:"ALIADO",roleCourses:[]},team:{sourceId:"34",name:"Otros",program:null},courses:[
+        {courseId:"course-1",course:{name:"Curso terminado",module:{name:"1. POSTULANTE"}},status:{name:"TERMINADO",code:"TERMINADO"},score:18},
+        {courseId:"course-2",course:{name:"Curso pendiente",module:{name:"1. POSTULANTE"}},status:{name:"PENDIENTE",code:"PENDIENTE"},score:null},
+      ],
+    }])}};
+    const repository=new AcademyRepository(prisma as never);
+
+    const [route]=await repository.learningRoutes(null);
+
+    expect(route).toEqual(expect.objectContaining({total:0,completed:0,pending:0,progress:0,situation:"SIN_RUTA",courses:[]}));
+    expect(route.optionalCourses).toEqual([
+      expect.objectContaining({id:"course-1",statusCode:"TERMINADO"}),
+      expect.objectContaining({id:"course-2",statusCode:"PENDIENTE"}),
+    ]);
+  });
 });
