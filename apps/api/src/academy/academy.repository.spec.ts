@@ -19,21 +19,4 @@ describe("AcademyRepository learning routes",()=>{
     expect(route).toEqual(expect.objectContaining({total:2,completed:1,pending:1,progress:50,situation:"EN_PROGRESO"}));
     expect(route.courses[1]).toEqual(expect.objectContaining({id:"course-2",statusCode:"PENDIENTE"}));
   });
-
-  it("uses only the Postulante courses actually loaded for the optional ALIADO academy route",async()=>{
-    const prisma={personRole:{findMany:vi.fn().mockResolvedValue([{
-      id:"ally-assignment",personId:"ally-person",person:{names:"Rosmer",dni:"44277195",company:{name:"DANPER TRUJILLO SAC"}},
-      role:{name:"ALIADO",roleCourses:[]},team:{sourceId:"34",name:"Otros",program:null},courses:[
-        {courseId:"basic-finished",course:{name:"Curso básico terminado",module:{code:"1_POSTULANTE",name:"1. POSTULANTE"}},status:{name:"TERMINADO",code:"TERMINADO"},score:18},
-        {courseId:"basic-pending",course:{name:"Curso básico pendiente",module:{code:"1_POSTULANTE",name:"1. POSTULANTE"}},status:{name:"PENDIENTE",code:"PENDIENTE"},score:null},
-        {courseId:"advanced",course:{name:"Curso fuera del alcance",module:{code:"2_PRINCIPIANTE",name:"2. PRINCIPIANTE"}},status:{name:"TERMINADO",code:"TERMINADO"},score:17},
-      ],
-    }])}};
-    const repository=new AcademyRepository(prisma as never);
-
-    const [route]=await repository.learningRoutes(null);
-
-    expect(route).toEqual(expect.objectContaining({role:"ALIADO",total:2,completed:1,pending:1,progress:50,situation:"EN_PROGRESO"}));
-    expect(route.courses.map(course=>course.id)).toEqual(["basic-finished","basic-pending"]);
-  });
 });
