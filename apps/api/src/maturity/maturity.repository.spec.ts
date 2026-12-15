@@ -22,7 +22,7 @@ describe("MaturityRepository person-role identity", () => {
     const population=await (repository as unknown as {periodPopulation:(id:string)=>Promise<unknown>}).periodPopulation(periodId);
     expect(population).toEqual({eligibleRoles:2,submitted:1,pendingSubmission:1,results:1,calibrated:0,pendingCalibration:1});
     expect(prisma.personRole.findMany).toHaveBeenCalledWith(expect.objectContaining({distinct:["personId","roleId"]}));
-    expect(prisma.personRole.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({developmentPathMode:"STANDARD",AND:[{OR:[{startDate:null},{startDate:{lte:new Date("2027-01-15T00:00:00Z")}}]},{OR:[{endDate:null},{endDate:{gte:new Date("2026-07-16T00:00:00Z")}}]}]})}));
+    expect(prisma.personRole.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({developmentPathMode:"STANDARD",AND:[{person:{status:{code:"ACTIVO"}}},{OR:[{startDate:null},{startDate:{lte:new Date("2027-01-15T00:00:00Z")}}]},{OR:[{endDate:null},{endDate:{gte:new Date("2026-07-16T00:00:00Z")}}]}]})}));
   });
 
   it("includes assignments touching either boundary of the work window", () => {
@@ -124,6 +124,23 @@ describe("MaturityRepository person-role identity", () => {
 
     await expect(repository.transitionPeriod(periodId,"AUTOEVALUACION","admin-1"))
       .rejects.toThrow("el período no tiene modelos por rol");
+  });
+
+  it("only edits periods that remain planned and without activity", async () => {
+    const prisma={period:{findUnique:vi.fn().mockResolvedValue({id:periodId,code:"FEB-2027",status:{code:"AUTOEVALUACION"},assessmentModels:[],_count:{selfAssessments:0,roleMaturities:0,eligibilitySnapshot:0,teamEligibilitySnapshot:0}})}};
+    const repository=new MaturityRepository(prisma as never,new MaturityScoringService(),{} as never);
+    await expect(repository.updatePeriod(periodId,{code:"FEB-2027",name:"Febrero 2027",startDate:"2026-07-16",endDate:"2027-01-15",selfAssessmentOpensAt:"2027-01-16T08:00:00-05:00",selfAssessmentClosesAt:"2027-01-31T23:59:00-05:00",calibrationClosesAt:"2027-02-15T23:59:00-05:00",roleModels:[]},"admin-1")).rejects.toThrow("Solo se pueden editar períodos planificados");
+  });
+
+  it("updates a planned period in place and audits its previous definition", async () => {
+    const current={id:periodId,code:"FEB-2027",name:"Febrero 2027",status:{code:"PLANIFICADO"},assessmentModels:[{roleId:"role-1",modelVersionId:"version-1"}],_count:{selfAssessments:0,roleMaturities:0,eligibilitySnapshot:0,teamEligibilitySnapshot:0}};
+    const tx={period:{update:vi.fn().mockResolvedValue({...current,name:"Febrero 2027 ajustado",status:{code:"PLANIFICADO",name:"Planificado"},_count:{selfAssessments:0,roleMaturities:0}})},periodAssessmentModel:{deleteMany:vi.fn(),createMany:vi.fn()},audit:{create:vi.fn()}};
+    const prisma={period:{findUnique:vi.fn().mockResolvedValue(current),findFirst:vi.fn().mockResolvedValue(null)},assessmentModelVersion:{findMany:vi.fn().mockResolvedValue([{id:"version-1",version:"2027-v1",status:"PUBLISHED",assessmentModel:{roleId:"role-1"}}])},$transaction:vi.fn((callback:(client:typeof tx)=>unknown)=>callback(tx))};
+    const periodService={validateDates:vi.fn()};
+    const repository=new MaturityRepository(prisma as never,new MaturityScoringService(),periodService as never);
+    await repository.updatePeriod(periodId,{code:"FEB-2027",name:"Febrero 2027 ajustado",startDate:"2026-07-16",endDate:"2027-01-15",selfAssessmentOpensAt:"2027-01-16T08:00:00-05:00",selfAssessmentClosesAt:"2027-01-31T23:59:00-05:00",calibrationClosesAt:"2027-02-15T23:59:00-05:00",roleModels:[{roleId:"role-1",modelVersionId:"version-1"}]},"admin-1");
+    expect(tx.period.update).toHaveBeenCalledWith(expect.objectContaining({where:{id:periodId},data:expect.objectContaining({name:"Febrero 2027 ajustado"})}));
+    expect(tx.audit.create).toHaveBeenCalledWith({data:expect.objectContaining({action:"UPDATE",entity:"MATURITY_PERIOD",recordId:periodId,oldValue:expect.any(Object)})});
   });
 
   it("retires the previous published version before publishing the draft", async () => {

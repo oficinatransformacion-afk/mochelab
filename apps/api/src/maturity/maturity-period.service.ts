@@ -16,6 +16,9 @@ export class MaturityPeriodService {
     if (period.endDate < period.startDate) {
       throw new BadRequestException("La fecha final no puede ser anterior a la fecha inicial");
     }
+    if (period.selfAssessmentOpensAt <= period.endDate) {
+      throw new BadRequestException("La autoevaluación debe comenzar después de finalizar la ventana de trabajo");
+    }
     if (period.selfAssessmentClosesAt <= period.selfAssessmentOpensAt) {
       throw new BadRequestException("El cierre de autoevaluación debe ser posterior a su apertura");
     }

@@ -17,9 +17,17 @@ export class MaturityController {
   @Get("periods/model-options")
   listPeriodModelOptions(){return this.repository.listPeriodModelOptions();}
 
+  @Get("periods/:id/eligibility-preview")
+  periodEligibilityPreview(@Param("id") id:string){return this.repository.periodEligibilityPreview(id);}
+
   @Post("periods")
   async createPeriod(@Body() body: { code: string; name: string; startDate: string; endDate: string; selfAssessmentOpensAt: string; selfAssessmentClosesAt: string; calibrationClosesAt: string; configurationVersion?: string; roleModels?:{roleId:string;modelVersionId:string}[] },@Headers("x-mochelab-demo-user-email") email?:string) {
     return this.repository.createPeriod(body,await this.access.getUserId("ADMIN",email));
+  }
+
+  @Patch("periods/:id")
+  async updatePeriod(@Param("id") id:string,@Body() body:{code:string;name:string;startDate:string;endDate:string;selfAssessmentOpensAt:string;selfAssessmentClosesAt:string;calibrationClosesAt:string;configurationVersion?:string;roleModels?:{roleId:string;modelVersionId:string}[]},@Headers("x-mochelab-demo-user-email") email?:string){
+    return this.repository.updatePeriod(id,body,await this.access.getUserId("ADMIN",email));
   }
 
   @Patch("periods/:id/status")
