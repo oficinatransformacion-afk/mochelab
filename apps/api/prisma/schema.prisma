@@ -309,6 +309,7 @@ model Team {
   status        CatalogValue        @relation("TeamStatus", fields: [statusId], references: [id])
   assignments   PersonRole[]
   maturities    TeamMaturity[]
+  maturityEligibilityPeriods PeriodTeamEligibility[]
   objectives    Objective[]
   initiatives   Initiative[]
   targets       IndicatorTarget[]
@@ -342,6 +343,7 @@ model PersonRole {
   maturities                 RoleMaturity[]
   selfAssessments            RoleSelfAssessment[]
   maturityModels             PersonRoleAssessmentModel[]
+  maturityEligibilityPeriods PeriodRoleEligibility[]
   communications             Communication[]
   initiativeResponsibilities InitiativeResponsible[]
   createdAt                  DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -429,10 +431,44 @@ model Period {
   selfAssessments        RoleSelfAssessment[]
   communications         Communication[]
   assessmentModels       PeriodAssessmentModel[]
+  eligibilitySnapshot    PeriodRoleEligibility[]
+  teamEligibilitySnapshot PeriodTeamEligibility[]
   createdAt              DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("period")
+}
+
+model PeriodRoleEligibility {
+  id                  String     @id @default(uuid()) @db.Uuid
+  periodId            String     @map("period_id") @db.Uuid
+  personRoleId        String     @map("person_role_id") @db.Uuid
+  personId            String     @map("person_id") @db.Uuid
+  roleId              String     @map("role_id") @db.Uuid
+  teamId              String     @map("team_id") @db.Uuid
+  assignmentStartDate DateTime?  @map("assignment_start_date") @db.Date
+  assignmentEndDate   DateTime?  @map("assignment_end_date") @db.Date
+  capturedAt          DateTime   @default(now()) @map("captured_at") @db.Timestamptz(3)
+  period              Period     @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  personRole          PersonRole @relation(fields: [personRoleId], references: [id])
+
+  @@unique([periodId, personRoleId])
+  @@index([periodId, personId, roleId])
+  @@index([periodId, teamId])
+  @@map("period_role_eligibility")
+}
+
+model PeriodTeamEligibility {
+  id         String   @id @default(uuid()) @db.Uuid
+  periodId   String   @map("period_id") @db.Uuid
+  teamId     String   @map("team_id") @db.Uuid
+  capturedAt DateTime @default(now()) @map("captured_at") @db.Timestamptz(3)
+  period     Period   @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  team       Team     @relation(fields: [teamId], references: [id])
+
+  @@unique([periodId, teamId])
+  @@index([periodId])
+  @@map("period_team_eligibility")
 }
 
 model RoleMaturity {

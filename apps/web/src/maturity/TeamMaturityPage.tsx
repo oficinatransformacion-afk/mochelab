@@ -6,10 +6,10 @@ import { downloadCsv } from "../utils/csv";
 import { defaultRoleFilterIds } from "../utils/defaultRoleFilters";
 import { compareRoleThenPerson } from "../utils/ordering";
 
-type Option={id:string;label:string;status?:string};
+type Option={id:string;label:string;status?:string;teamIds?:string[]};
 type TeamRow={id:string;teamId:string;team:string;program:string;period:string;periodId:string;score:number;level:string;evaluatedAt:string;comments:string|null};
 type RoleRow={id:string;person:string;personDni:string;roleId:string;role:string;teamId:string;teamIds:string[];team:string;period:string;periodId:string;score:number;selfAssessmentScore:number|null;calibratedScore:number|null;calibratedAt:string|null;legacyRecord:boolean;level:string;evaluatedAt:string};
-type Assignment={id:string;person:{names:string;dni:string};role:{id:string;name:string};team:{id:string;sourceId:string;program:{name:string}};status:{code:string;name:string}};
+type Assignment={periodId:string;id:string;person:{names:string;dni:string};role:{id:string;name:string};team:{id:string;sourceId:string;program:{name:string}};status:{code:string;name:string}};
 type AcademyRole={id:string;name:string;type:string};
 type Tab="summary"|"teams"|"roles"|"history";
 type RoleView="ALL"|"MISSING"|"PENDING_CALIBRATION"|"CALIBRATED"|"SIGNIFICANT";
@@ -40,14 +40,13 @@ export function TeamMaturityPage(){
    fetch(`${apiUrl}/api/academy/roles`,{headers:demoHeaders}),
   ]);
   if(!h.ok||!o.ok){setMessage("No se pudo cargar la vista de madurez.");return}
-  const history=await h.json() as {teams:TeamRow[];roles:RoleRow[]};
+  const history=await h.json() as {teams:TeamRow[];roles:RoleRow[];eligibility:Assignment[]};
   const nextOptions=await o.json() as {teams:Option[];periods:Option[]};
-  setTeams(history.teams);setRoles(history.roles);setOptions(nextOptions);
+  setTeams(history.teams);setRoles(history.roles);setAssignments(history.eligibility);setOptions(nextOptions);
   if(r.ok)setAcademyRoles(await r.json());
   setPeriodIds(current=>current.length?current:(nextOptions.periods[0]?[nextOptions.periods[0].id]:[]));
  }
  useEffect(()=>{void load()},[]);
- useEffect(()=>{const controller=new AbortController(),q=new URLSearchParams({statusCodes:"ACTIVO",developmentPathModes:"STANDARD"});if(teamIds.length)q.set("teamIds",teamIds.join(","));if(roleIds.length)q.set("roleIds",roleIds.join(","));const timer=setTimeout(()=>{fetch(`${apiUrl}/api/person-role-assignments?${q}`,{headers:demoHeaders,signal:controller.signal}).then(async response=>{if(!response.ok)throw new Error("No se pudieron cargar las asignaciones de madurez");return response.json() as Promise<Assignment[]>}).then(setAssignments).catch((reason:Error)=>{if(reason.name!=="AbortError")setMessage(reason.message)})},250);return()=>{clearTimeout(timer);controller.abort()}},[teamIds,roleIds]);
  useEffect(()=>{const next=new URLSearchParams();if(search)next.set("q",search);if(periodIds.length)next.set("periods",periodIds.join(","));if(teamIds.length)next.set("teams",teamIds.join(","));if(roleIds.length)next.set("roles",roleIds.join(","));if(levelIds.length)next.set("levels",levelIds.join(","));if(tab!=="summary")next.set("tab",tab);history.replaceState(null,"",`${location.pathname}${next.size?`?${next}`:""}`)},[search,periodIds,teamIds,roleIds,levelIds,tab]);
 
  const selectedPeriods=periodIds.length?periodIds:options.periods.map(item=>item.id);
@@ -56,8 +55,8 @@ export function TeamMaturityPage(){
  useEffect(()=>{if(roleDefaultsInitialized.current||roleOptions.length===0)return;roleDefaultsInitialized.current=true;setRoleIds(defaultRoleFilterIds(roleOptions,item=>item.id,item=>item.label))},[roleOptions]);
  const filteredTeams=useMemo(()=>teams.filter(item=>selectedPeriods.includes(item.periodId)&&(teamIds.length===0||teamIds.includes(item.teamId))&&matchesLevel(item.level)&&(!search||norm(`${item.team} ${item.program}`).includes(norm(search)))),[teams,selectedPeriods,teamIds,levelIds,search]);
  const filteredRoles=useMemo(()=>roles.filter(item=>selectedPeriods.includes(item.periodId)&&(teamIds.length===0||item.teamIds.some(id=>teamIds.includes(id)))&&(roleIds.length===0||roleIds.includes(item.roleId))&&matchesLevel(item.level)&&(!search||norm(`${item.person} ${item.role} ${item.team}`).includes(norm(search)))).sort(compareRoleThenPerson(item=>item.role,item=>item.person)),[roles,selectedPeriods,teamIds,roleIds,levelIds,search]);
- const visibleAssignments=useMemo(()=>{const matching=assignments.filter(item=>{const evaluation=roles.find(row=>row.periodId===periodIds[0]&&row.personDni===item.person.dni&&row.roleId===item.role.id);return(teamIds.length===0||teamIds.includes(item.team.id))&&(roleIds.length===0||roleIds.includes(item.role.id))&&matchesLevel(evaluation?.level)&&(!search||norm(`${item.person.names} ${item.person.dni} ${item.role.name} ${item.team.sourceId} ${item.team.program.name}`).includes(norm(search)))});return[...new Map(matching.map(item=>[`${item.person.dni}|${item.role.id}`,item])).values()].sort(compareRoleThenPerson(item=>item.role.name,item=>item.person.names))},[assignments,roles,periodIds,teamIds,roleIds,levelIds,search]);
- const visibleTeamOptions=useMemo(()=>options.teams.filter(item=>{const evaluation=teams.find(row=>row.periodId===periodIds[0]&&row.teamId===item.id);return(teamIds.length===0||teamIds.includes(item.id))&&matchesLevel(evaluation?.level)&&(!search||norm(item.label).includes(norm(search)))}),[options.teams,teams,periodIds,teamIds,levelIds,search]);
+ const visibleAssignments=useMemo(()=>{const matching=assignments.filter(item=>{const evaluation=roles.find(row=>row.periodId===periodIds[0]&&row.personDni===item.person.dni&&row.roleId===item.role.id);return item.periodId===periodIds[0]&&(teamIds.length===0||teamIds.includes(item.team.id))&&(roleIds.length===0||roleIds.includes(item.role.id))&&matchesLevel(evaluation?.level)&&(!search||norm(`${item.person.names} ${item.person.dni} ${item.role.name} ${item.team.sourceId} ${item.team.program.name}`).includes(norm(search)))});return[...new Map(matching.map(item=>[`${item.person.dni}|${item.role.id}`,item])).values()].sort(compareRoleThenPerson(item=>item.role.name,item=>item.person.names))},[assignments,roles,periodIds,teamIds,roleIds,levelIds,search]);
+ const visibleTeamOptions=useMemo(()=>{const periodTeamIds=options.periods.find(item=>item.id===periodIds[0])?.teamIds;return options.teams.filter(item=>{const evaluation=teams.find(row=>row.periodId===periodIds[0]&&row.teamId===item.id);return(!periodTeamIds||periodTeamIds.includes(item.id))&&(teamIds.length===0||teamIds.includes(item.id))&&matchesLevel(evaluation?.level)&&(!search||norm(item.label).includes(norm(search)))})},[options.teams,options.periods,teams,periodIds,teamIds,levelIds,search]);
  const currentPeriod=options.periods.find(item=>item.id===periodIds[0]);
  const currentRoleRows=filteredRoles.filter(item=>item.periodId===periodIds[0]);
  const currentTeamRows=filteredTeams.filter(item=>item.periodId===periodIds[0]);

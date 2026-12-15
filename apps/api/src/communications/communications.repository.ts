@@ -15,7 +15,11 @@ export class CommunicationsRepository {
     const period=await this.prisma.period.findUnique({where:{id:periodId},include:{status:true}});
     if(!period)throw new NotFoundException("No se encontró el período");
     if(period.status.code!=="AUTOEVALUACION")throw new BadRequestException("Las comunicaciones solo pueden prepararse mientras la autoevaluación está abierta");
-    const[assignments,submitted]=await Promise.all([this.prisma.personRole.findMany({where:{status:{code:"ACTIVO"},developmentPathMode:"STANDARD",role:{observableBehaviors:{some:{active:true,behavior:{active:true,dimension:{active:true}}}}}},include:{person:true,role:true,team:true},orderBy:[{team:{sourceId:"asc"}},{person:{names:"asc"}}]}),this.prisma.roleSelfAssessment.findMany({where:{periodId},select:{personId:true,roleId:true}})]);
+    const snapshot=await this.prisma.periodRoleEligibility.findMany({where:{periodId},select:{personRoleId:true}});
+    const eligibilityWhere=snapshot.length
+      ? {id:{in:snapshot.map(item=>item.personRoleId)},developmentPathMode:"STANDARD" as const}
+      : {developmentPathMode:"STANDARD" as const,AND:[{OR:[{startDate:null},{startDate:{lte:period.endDate}}]},{OR:[{endDate:null},{endDate:{gte:period.startDate}}]}],role:{periodAssessmentModels:{some:{periodId,active:true}}}};
+    const[assignments,submitted]=await Promise.all([this.prisma.personRole.findMany({where:eligibilityWhere,include:{person:true,role:true,team:true},orderBy:[{team:{sourceId:"asc"}},{person:{names:"asc"}}]}),this.prisma.roleSelfAssessment.findMany({where:{periodId},select:{personId:true,roleId:true}})]);
     const submittedKeys=new Set(submitted.map(item=>`${item.personId}|${item.roleId}`)),groups=new Map<string,(typeof assignments)>();for(const item of assignments){const key=`${item.personId}|${item.roleId}`;groups.set(key,[...(groups.get(key)??[]),item])}const unique=[...groups.entries()].filter(([key])=>type!=="REMINDER"||!submittedKeys.has(key)).map(([,items])=>({...items[0],teams:items.map(item=>item.team)}));
     return{period,assignments:unique};
   }
