@@ -104,14 +104,103 @@ const datetime = (value: string | null) =>
       })
     : "Sin configurar";
 const fields: [keyof Form, string, string, string][] = [
-  ["code", "Código", "2027-1", "text"],
-  ["name", "Nombre", "Primer semestre 2027", "text"],
-  ["startDate", "Fecha inicial", "", "date"],
-  ["endDate", "Fecha final", "", "date"],
+  ["code", "Código", "FEB-2027", "text"],
+  ["name", "Nombre", "Febrero 2027", "text"],
+  ["startDate", "Inicio de ventana de trabajo", "", "date"],
+  ["endDate", "Fin de ventana de trabajo", "", "date"],
   ["selfAssessmentOpensAt", "Apertura de autoevaluación", "", "datetime-local"],
   ["selfAssessmentClosesAt", "Cierre de autoevaluación", "", "datetime-local"],
   ["calibrationClosesAt", "Cierre de calibración", "", "datetime-local"],
 ];
+
+const pad = (value: number) => String(value).padStart(2, "0");
+const dateInput = (year: number, month: number, day: number) =>
+  `${year}-${pad(month)}-${pad(day)}`;
+const datetimeInput = (
+  year: number,
+  month: number,
+  day: number,
+  time: string,
+) => `${dateInput(year, month, day)}T${time}`;
+const normalize = (value: string) =>
+  value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase();
+
+function nextEvaluation(periods: Period[]): { month: 2 | 8; year: number } {
+  const available = periods.filter(
+    (period) => period.status.code !== "CANCELADO",
+  );
+  const last =
+    available.find((period) => period.status.code === "CERRADO") ??
+    available[0];
+  if (last) {
+    const text = normalize(`${last.code} ${last.name}`);
+    const year = Number(text.match(/20\d{2}/)?.[0]);
+    if (Number.isFinite(year)) {
+      if (text.includes("AGO")) return { month: 2, year: year + 1 };
+      if (text.includes("FEB")) return { month: 8, year };
+    }
+    const end = new Date(last.endDate);
+    if (!Number.isNaN(end.getTime())) {
+      const lastEvaluation = new Date(
+        Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 1),
+      );
+      return lastEvaluation.getUTCMonth() + 1 <= 2
+        ? { month: 8, year: lastEvaluation.getUTCFullYear() }
+        : { month: 2, year: lastEvaluation.getUTCFullYear() + 1 };
+    }
+  }
+  const today = new Date();
+  const month = today.getMonth() + 1;
+  return month <= 2
+    ? { month: 2, year: today.getFullYear() }
+    : month <= 8
+      ? { month: 8, year: today.getFullYear() }
+      : { month: 2, year: today.getFullYear() + 1 };
+}
+
+function suggestedForm(periods: Period[]): Form {
+  const evaluation = nextEvaluation(periods);
+  const february = evaluation.month === 2;
+  const name = february ? "Febrero" : "Agosto";
+  const code = february ? "FEB" : "AGO";
+  const startDate = february
+    ? dateInput(evaluation.year - 1, 7, 16)
+    : dateInput(evaluation.year, 1, 16);
+  const endDate = february
+    ? dateInput(evaluation.year, 1, 15)
+    : dateInput(evaluation.year, 7, 15);
+  const workEndMonth = february ? 1 : 7;
+  const workEndMonthLastDay = new Date(
+    Date.UTC(evaluation.year, workEndMonth, 0),
+  ).getUTCDate();
+  return {
+    code: `${code}-${evaluation.year}`,
+    name: `${name} ${evaluation.year}`,
+    startDate,
+    endDate,
+    selfAssessmentOpensAt: datetimeInput(
+      evaluation.year,
+      workEndMonth,
+      16,
+      "08:00",
+    ),
+    selfAssessmentClosesAt: datetimeInput(
+      evaluation.year,
+      workEndMonth,
+      workEndMonthLastDay,
+      "23:59",
+    ),
+    calibrationClosesAt: datetimeInput(
+      evaluation.year,
+      evaluation.month,
+      15,
+      "23:59",
+    ),
+  };
+}
 
 export function MaturityPeriodsPage() {
   const [periods, setPeriods] = useState<Period[]>([]);
@@ -398,7 +487,9 @@ export function MaturityPeriodsPage() {
           : {
               automatic: [
                 {
-                  label: "No existen calibraciones pendientes",
+                  label: pending.period.summary.pendingCalibration
+                    ? `Quedan ${pending.period.summary.pendingCalibration} calibración(es) pendiente(s)`
+                    : "No existen calibraciones pendientes",
                   ok: pending.period.summary.pendingCalibration === 0,
                 },
               ],
@@ -441,6 +532,17 @@ export function MaturityPeriodsPage() {
           </div>
           <button
             onClick={() => {
+              setForm(suggestedForm(periods));
+              const suggestedModels: Record<string, boolean> = {};
+              for (const option of modelOptions) {
+                if (
+                  !modelOptions
+                    .slice(0, modelOptions.indexOf(option))
+                    .some((candidate) => candidate.roleId === option.roleId)
+                )
+                  suggestedModels[option.modelVersionId] = true;
+              }
+              setSelectedModels(suggestedModels);
               setShow(true);
               setWizardStep(1);
               setMessage("");
@@ -456,8 +558,11 @@ export function MaturityPeriodsPage() {
               <div>
                 <h2 className="text-xl font-bold">Nuevo período</h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Define el ciclo, sus fechas y la versión del modelo que usará
-                  cada rol.
+                  Define la ventana histórica de trabajo, las fechas de
+                  evaluación y el modelo que usará cada rol.
+                </p>
+                <p className="mt-2 inline-flex rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
+                  Sugerencia automática editable
                 </p>
               </div>
               <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-bold text-slate-700">
@@ -504,6 +609,39 @@ export function MaturityPeriodsPage() {
                       La fecha final no puede ser anterior a la fecha inicial.
                     </p>
                   )}
+                <p className="sm:col-span-2 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">
+                  Se incluirá cada persona–rol que haya trabajado al menos un
+                  día dentro de esta ventana, aunque su asignación actualmente
+                  esté inactiva. Una misma persona y rol se contabiliza una sola
+                  vez, incluso si participó en varios equipos.
+                </p>
+                <aside className="sm:col-span-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+                  <h3 className="font-bold">¿Cómo definir el período?</h3>
+                  <p className="mt-1">
+                    El nombre indica el mes en que se realizará la evaluación;
+                    las fechas corresponden al bloque de trabajo que será
+                    evaluado.
+                  </p>
+                  <div className="mt-3 grid gap-2 md:grid-cols-2">
+                    <div className="rounded-xl bg-white p-3">
+                      <strong>Febrero 2027</strong>
+                      <span className="mt-1 block text-amber-900">
+                        Trabajo del 16/07/2026 al 15/01/2027
+                      </span>
+                    </div>
+                    <div className="rounded-xl bg-white p-3">
+                      <strong>Agosto 2027</strong>
+                      <span className="mt-1 block text-amber-900">
+                        Trabajo del 16/01/2027 al 15/07/2027
+                      </span>
+                    </div>
+                  </div>
+                  <p className="mt-3 text-xs font-semibold text-amber-900">
+                    Ejemplo: si una asignación terminó en diciembre de 2026,
+                    seguirá incluida en Febrero 2027 porque trabajó dentro de su
+                    ventana.
+                  </p>
+                </aside>
               </div>
             )}
             {wizardStep === 2 && (
@@ -530,8 +668,11 @@ export function MaturityPeriodsPage() {
                   ))}
                 </div>
                 <p className="mt-4 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">
-                  La autoevaluación solo estará disponible dentro de su ventana.
-                  Al iniciar calibración se bloquearán nuevas respuestas.
+                  La sugerencia automática abre la autoevaluación el día 16 y
+                  la cierra el último día de enero o julio. La calibración se
+                  realiza durante la primera quincena de febrero o agosto y
+                  cierra el día 15. Al iniciar calibración se bloquearán nuevas
+                  respuestas.
                 </p>
               </div>
             )}
@@ -576,7 +717,7 @@ export function MaturityPeriodsPage() {
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-500">Vigencia</dt>
+                      <dt className="text-slate-500">Ventana de trabajo</dt>
                       <dd className="font-bold">
                         {form.startDate} – {form.endDate}
                       </dd>
@@ -926,6 +1067,15 @@ export function MaturityPeriodsPage() {
             autoevaluación(es) y {pending.period.summary.pendingCalibration}{" "}
             calibración(es).
           </p>
+          {pending.kind === "advance" &&
+            pending.status === "CERRADO" &&
+            pending.period.summary.pendingSubmission > 0 && (
+              <p className="mt-2 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">
+                Las autoevaluaciones no enviadas se muestran como información,
+                pero no bloquean el cierre porque el período ya se encuentra en
+                calibración.
+              </p>
+            )}
           {!transitionReady && (
             <p className="mt-3 text-sm font-semibold text-amber-800">
               Completa las validaciones y confirmaciones para continuar.

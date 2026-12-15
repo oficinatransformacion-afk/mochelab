@@ -8,18 +8,51 @@ const periodId = "22222222-2222-4222-8222-222222222222";
 describe("MaturityRepository person-role identity", () => {
   it("counts period participation once per person and role", async () => {
     const prisma = {
+      period:{findUnique:vi.fn().mockResolvedValue({startDate:new Date("2026-07-16T00:00:00Z"),endDate:new Date("2027-01-15T00:00:00Z")})},
       periodAssessmentModel:{count:vi.fn().mockResolvedValue(1)},
+      periodRoleEligibility:{findMany:vi.fn().mockResolvedValue([])},
       personRole:{findMany:vi.fn().mockResolvedValue([{personId:"person-1",roleId:"role-1"},{personId:"person-2",roleId:"role-1"}])},
       roleSelfAssessment:{findMany:vi.fn().mockResolvedValue([
         {personId:"person-1",roleId:"role-1"},
         {personId:"person-1",roleId:"role-1"},
       ])},
-      roleMaturity:{findMany:vi.fn().mockResolvedValue([{calibratedAt:null,personId:"person-1",roleId:"role-1"}])},
+      roleMaturity:{findMany:vi.fn().mockResolvedValue([{calibratedAt:null,selfAssessmentId:"assessment-1",legacyRecord:false,personId:"person-1",roleId:"role-1"}])},
     };
     const repository = new MaturityRepository(prisma as never, new MaturityScoringService(), {} as never);
     const population=await (repository as unknown as {periodPopulation:(id:string)=>Promise<unknown>}).periodPopulation(periodId);
     expect(population).toEqual({eligibleRoles:2,submitted:1,pendingSubmission:1,results:1,calibrated:0,pendingCalibration:1});
     expect(prisma.personRole.findMany).toHaveBeenCalledWith(expect.objectContaining({distinct:["personId","roleId"]}));
+    expect(prisma.personRole.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({developmentPathMode:"STANDARD",AND:[{OR:[{startDate:null},{startDate:{lte:new Date("2027-01-15T00:00:00Z")}}]},{OR:[{endDate:null},{endDate:{gte:new Date("2026-07-16T00:00:00Z")}}]}]})}));
+  });
+
+  it("includes assignments touching either boundary of the work window", () => {
+    const repository = new MaturityRepository({} as never, new MaturityScoringService(), {} as never);
+    const overlaps=(repository as unknown as {assignmentOverlapsPeriod:(assignment:{startDate:Date|null;endDate:Date|null},period:{startDate:Date;endDate:Date})=>boolean}).assignmentOverlapsPeriod.bind(repository);
+    const period={startDate:new Date("2026-07-16T00:00:00Z"),endDate:new Date("2027-01-15T00:00:00Z")};
+
+    expect(overlaps({startDate:new Date("2026-01-01T00:00:00Z"),endDate:new Date("2026-07-16T00:00:00Z")},period)).toBe(true);
+    expect(overlaps({startDate:new Date("2027-01-15T00:00:00Z"),endDate:new Date("2027-02-01T00:00:00Z")},period)).toBe(true);
+    expect(overlaps({startDate:new Date("2026-01-01T00:00:00Z"),endDate:new Date("2026-07-15T00:00:00Z")},period)).toBe(false);
+    expect(overlaps({startDate:new Date("2027-01-16T00:00:00Z"),endDate:null},period)).toBe(false);
+  });
+
+  it("uses the frozen population and treats imported results as final", async () => {
+    const prisma = {
+      period:{findUnique:vi.fn().mockResolvedValue({startDate:new Date("2026-07-16T00:00:00Z"),endDate:new Date("2027-01-15T00:00:00Z")})},
+      periodAssessmentModel:{count:vi.fn().mockResolvedValue(1)},
+      periodRoleEligibility:{findMany:vi.fn().mockResolvedValue([{personId:"person-1",roleId:"role-1"}])},
+      personRole:{findMany:vi.fn().mockResolvedValue([{personId:"person-1",roleId:"role-1"},{personId:"person-2",roleId:"role-1"}])},
+      roleSelfAssessment:{findMany:vi.fn().mockResolvedValue([{personId:"person-1",roleId:"role-1"}])},
+      roleMaturity:{findMany:vi.fn().mockResolvedValue([
+        {calibratedAt:null,selfAssessmentId:null,legacyRecord:true,personId:"legacy-person",roleId:"role-1"},
+        {calibratedAt:null,selfAssessmentId:"assessment-1",legacyRecord:false,personId:"person-1",roleId:"role-1"},
+      ])},
+    };
+    const repository = new MaturityRepository(prisma as never, new MaturityScoringService(), {} as never);
+
+    const population=await (repository as unknown as {periodPopulation:(id:string)=>Promise<unknown>}).periodPopulation(periodId);
+
+    expect(population).toEqual({eligibleRoles:1,submitted:1,pendingSubmission:0,results:2,calibrated:1,pendingCalibration:1});
   });
 
   it("rejects a second self-assessment for the same person, role and period on another assignment", async () => {
@@ -27,6 +60,7 @@ describe("MaturityRepository person-role identity", () => {
       requireConnection:vi.fn(),
       period:{ findUnique:vi.fn().mockResolvedValue({ id:periodId, configurationVersion:"v1", status:{code:"AUTOEVALUACION"} }) },
       personRole:{ findUnique:vi.fn().mockResolvedValue({ id:personRoleId, personId:"person-1", roleId:"role-1", developmentPathMode:"STANDARD" }) },
+      periodRoleEligibility:{count:vi.fn().mockResolvedValue(0)},
       roleSelfAssessment:{ findFirst:vi.fn().mockResolvedValue({ id:"existing-assessment" }) },
     };
     const repository = new MaturityRepository(prisma as never, new MaturityScoringService(), {} as never);
