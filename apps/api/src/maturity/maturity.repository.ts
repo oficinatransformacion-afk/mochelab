@@ -22,6 +22,7 @@ export class MaturityRepository {
     return{
       developmentPathMode:"STANDARD" as const,
       AND:[
+        {person:{status:{code:"ACTIVO"}}},
         {OR:[{startDate:null},{startDate:{lte:period.endDate}}]},
         {OR:[{endDate:null},{endDate:{gte:period.startDate}}]},
       ],
@@ -35,7 +36,7 @@ export class MaturityRepository {
   private async assignmentEligibilityWhere(period:{id:string;startDate:Date;endDate:Date}){
     const snapshot=await this.prisma.periodRoleEligibility.findMany({where:{periodId:period.id},select:{personRoleId:true}});
     return snapshot.length
-      ? {id:{in:snapshot.map(item=>item.personRoleId)},developmentPathMode:"STANDARD" as const}
+      ? {id:{in:snapshot.map(item=>item.personRoleId)},developmentPathMode:"STANDARD" as const,AND:[{person:{status:{code:"ACTIVO"}}}]}
       : this.assignmentWindowWhere(period);
   }
 
@@ -46,10 +47,10 @@ export class MaturityRepository {
     const roleFilter=configuredModels?{periodAssessmentModels:{some:{periodId,active:true}}}:{observableBehaviors:{some:{active:true,behavior:{active:true,dimension:{active:true}}}}};
     const assignmentWhere={...this.assignmentWindowWhere(period),role:roleFilter};
     const [snapshotRows,dynamicEligibleRows,submittedRows,resultRows]=await Promise.all([
-      this.prisma.periodRoleEligibility.findMany({where:{periodId},distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
+      this.prisma.periodRoleEligibility.findMany({where:{periodId,personRole:{person:{status:{code:"ACTIVO"}}}},distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
       this.prisma.personRole.findMany({where:assignmentWhere,distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
-      this.prisma.roleSelfAssessment.findMany({where:{periodId,role:roleFilter},select:{personId:true,roleId:true}}),
-      this.prisma.roleMaturity.findMany({where:{periodId,role:roleFilter},select:{calibratedAt:true,selfAssessmentId:true,legacyRecord:true,personId:true,roleId:true}}),
+      this.prisma.roleSelfAssessment.findMany({where:{periodId,role:roleFilter,person:{status:{code:"ACTIVO"}}},select:{personId:true,roleId:true}}),
+      this.prisma.roleMaturity.findMany({where:{periodId,role:roleFilter,person:{status:{code:"ACTIVO"}}},select:{calibratedAt:true,selfAssessmentId:true,legacyRecord:true,personId:true,roleId:true}}),
     ]);
     const eligibleRows=snapshotRows.length?snapshotRows:dynamicEligibleRows;
     const submitted=new Set(submittedRows.map(row=>`${row.personId}:${row.roleId}`)).size;
@@ -86,8 +87,32 @@ export class MaturityRepository {
   }
 
   async listPeriodModelOptions(){
-    const versions=await this.prisma.assessmentModelVersion.findMany({where:{status:"PUBLISHED",assessmentModel:{active:true,role:{status:{code:"ACTIVO"}}}},include:{assessmentModel:{include:{role:{select:{id:true,sourceId:true,name:true}}}},_count:{select:{sections:true}}},orderBy:[{assessmentModel:{role:{name:"asc"}}},{version:"desc"}]});
-    return versions.map(item=>({roleId:item.assessmentModel.role.id,roleSourceId:item.assessmentModel.role.sourceId,role:item.assessmentModel.role.name,modelVersionId:item.id,version:item.version,model:item.assessmentModel.name,sectionCount:item._count.sections}));
+    const versions=await this.prisma.assessmentModelVersion.findMany({where:{OR:[{status:"PUBLISHED"},{periodLinks:{some:{active:true,period:{status:{code:"PLANIFICADO"}}}}}],assessmentModel:{active:true,role:{status:{code:"ACTIVO"}}}},include:{assessmentModel:{include:{role:{select:{id:true,sourceId:true,name:true}}}},_count:{select:{sections:true}}},orderBy:[{assessmentModel:{role:{name:"asc"}}},{version:"desc"}]});
+    return versions.map(item=>({roleId:item.assessmentModel.role.id,roleSourceId:item.assessmentModel.role.sourceId,role:item.assessmentModel.role.name,modelVersionId:item.id,version:item.version,model:item.assessmentModel.name,sectionCount:item._count.sections,status:item.status}));
+  }
+
+  async periodEligibilityPreview(periodId:string){
+    const period=await this.prisma.period.findUnique({where:{id:periodId},include:{status:true}});
+    if(!period)throw new NotFoundException("No se encontró el período");
+    const snapshot=await this.prisma.periodRoleEligibility.findMany({where:{periodId,personRole:{person:{status:{code:"ACTIVO"}}}},include:{personRole:{include:{person:{include:{status:true}},role:true,team:true,status:true}}}});
+    const assignments=snapshot.length?snapshot.map(item=>item.personRole):await this.prisma.personRole.findMany({where:{...this.assignmentWindowWhere(period),role:{periodAssessmentModels:{some:{periodId,active:true}}}},include:{person:{include:{status:true}},role:true,team:true,status:true},orderBy:[{person:{names:"asc"}},{role:{name:"asc"}},{team:{sourceId:"asc"}}]});
+    const previousPeriods=await this.prisma.period.findMany({where:{id:{not:periodId},createdAt:{lt:period.createdAt},status:{code:"CERRADO"}},select:{id:true,name:true,createdAt:true},orderBy:{createdAt:"desc"}});
+    const previousIds=previousPeriods.map(item=>item.id);
+    const [previousEligibility,previousResults,previousAssessments]=previousIds.length?await Promise.all([
+      this.prisma.periodRoleEligibility.findMany({where:{periodId:{in:previousIds}},select:{periodId:true,personId:true,roleId:true}}),
+      this.prisma.roleMaturity.findMany({where:{periodId:{in:previousIds}},select:{periodId:true,personId:true,roleId:true}}),
+      this.prisma.roleSelfAssessment.findMany({where:{periodId:{in:previousIds}},select:{periodId:true,personId:true,roleId:true}}),
+    ]):[[],[],[]];
+    const eligiblePrevious=new Set(previousEligibility.map(item=>`${item.periodId}|${item.personId}|${item.roleId}`));
+    const evaluatedPrevious=new Set([...previousResults,...previousAssessments].map(item=>`${item.periodId}|${item.personId}|${item.roleId}`));
+    const groups=new Map<string,typeof assignments>();
+    for(const assignment of assignments){const key=`${assignment.personId}|${assignment.roleId}`;groups.set(key,[...(groups.get(key)??[]),assignment]);}
+    const items=[...groups.values()].map(group=>{
+      const first=group[0];
+      const previousMissing=previousPeriods.find(previous=>eligiblePrevious.has(`${previous.id}|${first.personId}|${first.roleId}`)&&!evaluatedPrevious.has(`${previous.id}|${first.personId}|${first.roleId}`));
+      return{personId:first.personId,dni:first.person.dni,person:first.person.names,personStatus:first.person.status.name,roleId:first.roleId,role:first.role.name,teams:group.map(item=>({id:item.teamId,code:item.team.sourceId,name:item.team.name,assignmentStatus:item.status.name,startDate:item.startDate?.toISOString().slice(0,10)??null,endDate:item.endDate?.toISOString().slice(0,10)??null})),previousMissingPeriod:previousMissing?.name??null};
+    }).sort((a,b)=>a.role.localeCompare(b.role,"es")||a.person.localeCompare(b.person,"es"));
+    return{period:{id:period.id,name:period.name,status:period.status.code,startDate:period.startDate.toISOString().slice(0,10),endDate:period.endDate.toISOString().slice(0,10),frozen:snapshot.length>0},summary:{uniquePersonRoles:items.length,assignmentEvidence:assignments.length,previousMissing:items.filter(item=>item.previousMissingPeriod).length},items};
   }
 
   async createPeriod(input: { code: string; name: string; startDate: string; endDate: string; selfAssessmentOpensAt: string; selfAssessmentClosesAt: string; calibrationClosesAt: string; configurationVersion?: string; roleModels?:{roleId:string;modelVersionId:string}[] },administratorId:string) {
@@ -114,6 +139,41 @@ export class MaturityRepository {
       if (typeof error === "object" && error && "code" in error && error.code === "P2002") throw new BadRequestException("Ya existe un período con ese código");
       throw error;
     }
+  }
+
+  async updatePeriod(id:string,input:{code:string;name:string;startDate:string;endDate:string;selfAssessmentOpensAt:string;selfAssessmentClosesAt:string;calibrationClosesAt:string;configurationVersion?:string;roleModels?:{roleId:string;modelVersionId:string}[]},administratorId:string){
+    const current=await this.prisma.period.findUnique({
+      where:{id},
+      include:{
+        status:{select:{code:true}},
+        assessmentModels:{where:{active:true},select:{roleId:true,modelVersionId:true}},
+        _count:{select:{selfAssessments:true,roleMaturities:true,eligibilitySnapshot:true,teamEligibilitySnapshot:true}},
+      },
+    });
+    if(!current)throw new NotFoundException("No se encontró el período");
+    if(current.status.code!=="PLANIFICADO")throw new BadRequestException("Solo se pueden editar períodos planificados");
+    if(current._count.selfAssessments||current._count.roleMaturities||current._count.eligibilitySnapshot||current._count.teamEligibilitySnapshot)throw new BadRequestException("El período ya tiene actividad o población congelada y no puede editarse");
+    const code=input.code?.trim().toUpperCase(),name=input.name?.trim();
+    if(code!==current.code)throw new BadRequestException("El código del período no puede modificarse");
+    const roleModels=[...new Map((input.roleModels??[]).map(item=>[item.modelVersionId,item])).values()];
+    if(!name||roleModels.length===0)throw new BadRequestException("Nombre y al menos un modelo por rol son obligatorios");
+    const existingVersionIds=new Set(current.assessmentModels.map(item=>item.modelVersionId));
+    const versions=await this.prisma.assessmentModelVersion.findMany({where:{id:{in:roleModels.map(item=>item.modelVersionId)}},include:{assessmentModel:{select:{roleId:true}}}});
+    if(versions.length!==roleModels.length||versions.some(version=>(version.status!=="PUBLISHED"&&!existingVersionIds.has(version.id))||roleModels.find(item=>item.modelVersionId===version.id)?.roleId!==version.assessmentModel.roleId))throw new BadRequestException("Los modelos seleccionados no corresponden a versiones publicadas de sus roles");
+    const configurationVersion=input.configurationVersion?.trim()||([...new Set(versions.map(item=>item.version))].length===1?versions[0].version:"POR_ROL");
+    const dates={startDate:new Date(input.startDate),endDate:new Date(input.endDate),selfAssessmentOpensAt:new Date(input.selfAssessmentOpensAt),selfAssessmentClosesAt:new Date(input.selfAssessmentClosesAt),calibrationClosesAt:new Date(input.calibrationClosesAt)};
+    if(Object.values(dates).some(date=>Number.isNaN(date.getTime())))throw new BadRequestException("Todas las fechas del período son obligatorias y deben ser válidas");
+    this.periods.validateDates(dates);
+    const overlap=await this.prisma.period.findFirst({where:{id:{not:id},status:{code:{not:"CANCELADO"}},startDate:{lte:dates.endDate},endDate:{gte:dates.startDate}},select:{name:true}});
+    if(overlap)throw new BadRequestException(`La ventana de trabajo se cruza con el período ${overlap.name}`);
+    return this.prisma.$transaction(async tx=>{
+      const oldValue={...this.snapshot(current),roleModels:current.assessmentModels};
+      const period=await tx.period.update({where:{id},data:{name,...dates,configurationVersion},include:{status:{select:{code:true,name:true}},_count:{select:{selfAssessments:true,roleMaturities:true}}}});
+      await tx.periodAssessmentModel.deleteMany({where:{periodId:id}});
+      await tx.periodAssessmentModel.createMany({data:roleModels.map(item=>({periodId:id,roleId:item.roleId,modelVersionId:item.modelVersionId,active:true}))});
+      await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"UPDATE",entity:"MATURITY_PERIOD",recordId:id,oldValue,newValue:{...this.snapshot(period),roleModels},result:"OK",origin:"WEB"}});
+      return period;
+    });
   }
 
   async transitionPeriod(id: string, nextValue: string,administratorId:string) {

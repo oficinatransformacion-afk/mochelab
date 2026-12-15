@@ -54,6 +54,7 @@ type ModelOption = {
   version: string;
   model: string;
   sectionCount: number;
+  status: "DRAFT" | "PUBLISHED" | "RETIRED";
 };
 type PendingAction =
   | { kind: "advance"; period: Period; status: Status }
@@ -64,6 +65,11 @@ type PendingAction =
       preview: { withEmail: number; withoutEmail: number };
     }
   | { kind: "reopen"; period: Period };
+type EligibilityPreview={
+  period:{id:string;name:string;status:Status;startDate:string;endDate:string;frozen:boolean};
+  summary:{uniquePersonRoles:number;assignmentEvidence:number;previousMissing:number};
+  items:{personId:string;dni:string;person:string;personStatus:string;roleId:string;role:string;previousMissingPeriod:string|null;teams:{id:string;code:string;name:string;assignmentStatus:string;startDate:string|null;endDate:string|null}[]}[];
+};
 const empty: Form = {
   code: "",
   name: "",
@@ -90,12 +96,14 @@ const actions: Partial<Record<Status, string>> = {
   AUTOEVALUACION: "Iniciar calibración",
   CALIBRACION: "Cerrar período",
 };
-const date = (value: string) =>
-  new Date(value).toLocaleDateString("es-PE", {
+const date = (value: string) => {
+  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("es-PE", {
     day: "2-digit",
     month: "short",
     year: "numeric",
   });
+};
 const datetime = (value: string | null) =>
   value
     ? new Date(value).toLocaleString("es-PE", {
@@ -122,6 +130,12 @@ const datetimeInput = (
   day: number,
   time: string,
 ) => `${dateInput(year, month, day)}T${time}`;
+const toDateInput = (value: string) => value.slice(0, 10);
+const toDatetimeInput = (value: string | null) => {
+  if (!value) return "";
+  const parsed = new Date(value);
+  return `${dateInput(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+};
 const normalize = (value: string) =>
   value
     .normalize("NFD")
@@ -210,6 +224,10 @@ export function MaturityPeriodsPage() {
   );
   const [form, setForm] = useState<Form>(empty);
   const [show, setShow] = useState(false);
+  const [editingPeriod, setEditingPeriod] = useState<Period | null>(null);
+  const [eligibilityPreview,setEligibilityPreview]=useState<EligibilityPreview|null>(null);
+  const [expandedEligibilityRoles,setExpandedEligibilityRoles]=useState<Set<string>>(new Set());
+  const [eligibilityLoading,setEligibilityLoading]=useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -241,7 +259,7 @@ export function MaturityPeriodsPage() {
   }, [load]);
   const set = (field: keyof Form, value: string) =>
     setForm((current) => ({ ...current, [field]: value }));
-  async function create() {
+  async function save() {
     setBusy(true);
     setMessage("");
     const roleModels = Object.entries(selectedModels)
@@ -262,8 +280,8 @@ export function MaturityPeriodsPage() {
           .filter(Boolean),
       ),
     ];
-    const r = await fetch(`${apiUrl}/api/maturity/admin/periods`, {
-      method: "POST",
+    const r = await fetch(`${apiUrl}/api/maturity/admin/periods${editingPeriod ? `/${editingPeriod.id}` : ""}`, {
+      method: editingPeriod ? "PATCH" : "POST",
       headers: { ...demoHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({
         ...form,
@@ -276,19 +294,39 @@ export function MaturityPeriodsPage() {
       setMessage(
         typeof body.message === "string"
           ? body.message
-          : "No se pudo crear el período",
+          : editingPeriod ? "No se pudo actualizar el período" : "No se pudo crear el período",
       );
       setBusy(false);
       return;
     }
-    setMessage(
-      "Período creado como Planificado. Los modelos quedaron congelados para este ciclo.",
-    );
+    setMessage(editingPeriod ? "Período planificado actualizado correctamente." : "Período creado como Planificado. Los modelos quedaron congelados para este ciclo.");
     setForm(empty);
     setSelectedModels({});
     setWizardStep(1);
     setShow(false);
+    setEditingPeriod(null);
     await load();
+  }
+  function edit(period:Period){
+    setEditingPeriod(period);
+    setForm({code:period.code,name:period.name,startDate:toDateInput(period.startDate),endDate:toDateInput(period.endDate),selfAssessmentOpensAt:toDatetimeInput(period.selfAssessmentOpensAt),selfAssessmentClosesAt:toDatetimeInput(period.selfAssessmentClosesAt),calibrationClosesAt:toDatetimeInput(period.calibrationClosesAt)});
+    setSelectedModels(Object.fromEntries(period.models.map(model=>[model.modelVersionId,true])));
+    setWizardStep(1);
+    setMessage("");
+    setShow(true);
+    window.scrollTo({top:0,behavior:"smooth"});
+  }
+  async function previewEligibility(period:Period){
+    setEligibilityLoading(true);
+    setMessage("");
+    try{
+      const response=await fetch(`${apiUrl}/api/maturity/admin/periods/${period.id}/eligibility-preview`,{headers:demoHeaders});
+      const body=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(body.message??"No se pudo calcular la población elegible");
+      setExpandedEligibilityRoles(new Set());
+      setEligibilityPreview(body as EligibilityPreview);
+    }catch(error){setMessage(error instanceof Error?error.message:"Error inesperado");}
+    finally{setEligibilityLoading(false);}
   }
   function requestAdvance(period: Period) {
     const status = next[period.status.code];
@@ -433,6 +471,7 @@ export function MaturityPeriodsPage() {
     form.selfAssessmentOpensAt &&
       form.selfAssessmentClosesAt &&
       form.calibrationClosesAt &&
+      form.selfAssessmentOpensAt > form.endDate &&
       form.selfAssessmentClosesAt >= form.selfAssessmentOpensAt &&
       form.calibrationClosesAt >= form.selfAssessmentClosesAt,
   );
@@ -441,6 +480,17 @@ export function MaturityPeriodsPage() {
     .map(([id]) => modelOptions.find((option) => option.modelVersionId === id))
     .filter((option): option is ModelOption => Boolean(option));
   const valid = stepOneValid && stepTwoValid && selectedModelOptions.length > 0;
+  const eligibilityRoleGroups=eligibilityPreview?[...eligibilityPreview.items.reduce((groups,item)=>{
+    const current=groups.get(item.roleId);
+    if(current)current.items.push(item);
+    else groups.set(item.roleId,{roleId:item.roleId,role:item.role,items:[item]});
+    return groups;
+  },new Map<string,{roleId:string;role:string;items:EligibilityPreview["items"]}>()).values()]:[];
+  const toggleEligibilityRole=(roleId:string)=>setExpandedEligibilityRoles(current=>{
+    const next=new Set(current);
+    if(next.has(roleId))next.delete(roleId);else next.add(roleId);
+    return next;
+  });
   const transitionChecklist =
     pending?.kind === "advance"
       ? pending.status === "AUTOEVALUACION"
@@ -532,6 +582,7 @@ export function MaturityPeriodsPage() {
           </div>
           <button
             onClick={() => {
+              setEditingPeriod(null);
               setForm(suggestedForm(periods));
               const suggestedModels: Record<string, boolean> = {};
               for (const option of modelOptions) {
@@ -556,7 +607,7 @@ export function MaturityPeriodsPage() {
           <section className="mt-6 rounded-2xl border border-emerald-200 bg-white p-6 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-xl font-bold">Nuevo período</h2>
+                <h2 className="text-xl font-bold">{editingPeriod ? `Editar ${editingPeriod.name}` : "Nuevo período"}</h2>
                 <p className="mt-1 text-sm text-slate-500">
                   Define la ventana histórica de trabajo, las fechas de
                   evaluación y el modelo que usará cada rol.
@@ -594,11 +645,12 @@ export function MaturityPeriodsPage() {
                     {label}
                     <input
                       type={type}
+                      disabled={Boolean(editingPeriod) && field === "code"}
                       min={field === "endDate" ? form.startDate : undefined}
                       value={form[field]}
                       onChange={(event) => set(field, event.target.value)}
                       placeholder={placeholder}
-                      className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-normal outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600"
+                      className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-base font-normal outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600 disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </label>
                 ))}
@@ -694,7 +746,7 @@ export function MaturityPeriodsPage() {
                           {group.options.map((option) => (
                             <label key={option.modelVersionId} className="flex cursor-pointer items-center gap-2 rounded-lg border bg-white px-3 py-2 font-normal">
                               <input type="checkbox" checked={Boolean(selectedModels[option.modelVersionId])} onChange={(event)=>setSelectedModels(current=>({...current,[option.modelVersionId]:event.target.checked}))}/>
-                              <span>{option.model} · {option.version} ({option.sectionCount} secciones)</span>
+                              <span>{option.model} · {option.version} ({option.sectionCount} secciones){option.status === "RETIRED" ? " · versión conservada" : ""}</span>
                             </label>
                           ))}
                         </div>
@@ -708,7 +760,7 @@ export function MaturityPeriodsPage() {
                   </p>
                 )}
                 <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <h3 className="font-bold">Revisión antes de crear</h3>
+                  <h3 className="font-bold">Revisión antes de {editingPeriod ? "guardar" : "crear"}</h3>
                   <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
                     <div>
                       <dt className="text-slate-500">Período</dt>
@@ -753,9 +805,7 @@ export function MaturityPeriodsPage() {
                     )}
                   </div>
                   <p className="mt-4 text-sm font-semibold text-slate-700">
-                    El período se creará como Planificado. Las versiones
-                    quedarán congeladas para este ciclo y no serán reemplazadas
-                    por publicaciones futuras.
+                    {editingPeriod ? "El período conservará su código y continuará en estado Planificado. La población aún no se congelará." : "El período se creará como Planificado. Las versiones quedarán congeladas para este ciclo y no serán reemplazadas por publicaciones futuras."}
                   </p>
                 </div>
               </div>
@@ -765,6 +815,9 @@ export function MaturityPeriodsPage() {
                 onClick={() => {
                   setShow(false);
                   setWizardStep(1);
+                  setEditingPeriod(null);
+                  setForm(empty);
+                  setSelectedModels({});
                 }}
                 className="rounded-xl px-4 py-2.5 text-sm font-bold text-slate-600"
               >
@@ -794,10 +847,10 @@ export function MaturityPeriodsPage() {
                 ) : (
                   <button
                     disabled={!valid || busy}
-                    onClick={create}
+                    onClick={save}
                     className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white disabled:bg-slate-300"
                   >
-                    Crear período planificado
+                    {editingPeriod ? "Guardar cambios" : "Crear período planificado"}
                   </button>
                 )}
               </div>
@@ -832,11 +885,31 @@ export function MaturityPeriodsPage() {
                     </span>
                   </div>
                   <p className="mt-2 text-sm text-slate-500">
-                    {period.code} · {date(period.startDate)} –{" "}
-                    {date(period.endDate)}
+                    {period.code}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-600">
+                    <strong>Ventana de trabajo:</strong> {date(period.startDate)} – {date(period.endDate)}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {period.status.code === "PLANIFICADO" && (
+                    <>
+                      <button
+                        disabled={busy||eligibilityLoading}
+                        onClick={() => void previewEligibility(period)}
+                        className="self-start rounded-xl border border-sky-300 px-4 py-2.5 text-sm font-bold text-sky-800 hover:border-sky-600 disabled:opacity-50"
+                      >
+                        {eligibilityLoading?"Calculando…":"Ver población elegible"}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() => edit(period)}
+                        className="self-start rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-bold text-slate-700 hover:border-emerald-600 hover:text-emerald-700 disabled:opacity-50"
+                      >
+                        Editar período
+                      </button>
+                    </>
+                  )}
                   {next[period.status.code] && (
                     <button
                       disabled={busy}
@@ -985,6 +1058,53 @@ export function MaturityPeriodsPage() {
           </a>
         </div>
       </div>
+      {eligibilityPreview&&(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-label={`Población elegible de ${eligibilityPreview.period.name}`}>
+          <section className="flex max-h-[92vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <header className="flex flex-wrap items-start justify-between gap-3 border-b p-5">
+              <div>
+                <p className="text-sm font-bold uppercase tracking-wider text-sky-700">Vista previa sin modificar datos</p>
+                <h2 className="mt-1 text-2xl font-bold">Población elegible · {eligibilityPreview.period.name}</h2>
+                <p className="mt-1 text-sm text-slate-600">Ventana de trabajo: {eligibilityPreview.period.startDate} – {eligibilityPreview.period.endDate}</p>
+              </div>
+              <button onClick={()=>{setEligibilityPreview(null);setExpandedEligibilityRoles(new Set());}} className="rounded-xl border px-4 py-2 text-sm font-bold">Cerrar</button>
+            </header>
+            <div className="grid gap-3 border-b bg-slate-50 p-5 sm:grid-cols-3">
+              <div className="rounded-xl bg-white p-4"><span className="text-sm text-slate-500">Persona–rol únicas</span><strong className="mt-1 block text-2xl">{eligibilityPreview.summary.uniquePersonRoles}</strong></div>
+              <div className="rounded-xl bg-white p-4"><span className="text-sm text-slate-500">Asignaciones como evidencia</span><strong className="mt-1 block text-2xl">{eligibilityPreview.summary.assignmentEvidence}</strong></div>
+              <div className="rounded-xl bg-amber-50 p-4"><span className="text-sm text-amber-800">Con deuda de período anterior</span><strong className="mt-1 block text-2xl text-amber-950">{eligibilityPreview.summary.previousMissing}</strong></div>
+            </div>
+            {eligibilityPreview.summary.previousMissing>0&&<p className="mx-5 mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-950"><strong>Importante:</strong> la deuda anterior se conserva como antecedente. La evaluación del nuevo período no completa ni reemplaza retroactivamente la evaluación pendiente.</p>}
+            <div className="min-h-0 overflow-auto p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm font-semibold text-slate-600">{eligibilityRoleGroups.length} roles diferentes</p>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={()=>setExpandedEligibilityRoles(new Set(eligibilityRoleGroups.map(group=>group.roleId)))} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">Expandir todos</button>
+                  <button onClick={()=>setExpandedEligibilityRoles(new Set())} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700">Contraer todos</button>
+                </div>
+              </div>
+              <div className="space-y-3">
+                {eligibilityRoleGroups.map(group=>{
+                  const expanded=expandedEligibilityRoles.has(group.roleId);
+                  const debtCount=group.items.filter(item=>item.previousMissingPeriod).length;
+                  return <section key={group.roleId} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <button type="button" onClick={()=>toggleEligibilityRole(group.roleId)} aria-expanded={expanded} className="flex w-full items-center justify-between gap-4 bg-slate-50 px-4 py-4 text-left hover:bg-slate-100">
+                      <span className="flex min-w-0 items-center gap-3"><span aria-hidden="true" className="text-lg text-slate-500">{expanded?"▾":"▸"}</span><strong className="truncate text-base">{group.role}</strong></span>
+                      <span className="flex shrink-0 flex-wrap justify-end gap-2 text-xs font-bold"><span className="rounded-full bg-sky-100 px-3 py-1 text-sky-900">{group.items.length} persona{group.items.length===1?"":"s"}</span>{debtCount>0&&<span className="rounded-full bg-amber-100 px-3 py-1 text-amber-900">{debtCount} con deuda</span>}</span>
+                    </button>
+                    {expanded&&<div className="overflow-x-auto border-t">
+                      <table className="w-full min-w-[48rem] border-collapse text-left text-sm">
+                        <thead className="bg-white text-slate-700"><tr><th className="p-3">Persona</th><th className="p-3">Equipos y vigencia</th><th className="p-3">Antecedente</th></tr></thead>
+                        <tbody>{group.items.map(item=><tr key={`${item.personId}|${item.roleId}`} className="border-t align-top"><td className="p-3"><strong className="block">{item.person}</strong><span className="text-slate-500">DNI {item.dni} · {item.personStatus}</span></td><td className="space-y-2 p-3">{item.teams.map((team,index)=><div key={`${team.id}-${index}`}><strong>{team.code} · {team.name}</strong><span className="block text-xs text-slate-500">{team.startDate??"Sin fecha inicial"} – {team.endDate??"Vigente/sin fecha final"} · {team.assignmentStatus}</span></div>)}</td><td className="p-3">{item.previousMissingPeriod?<span className="inline-block rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">Sin evaluación en {item.previousMissingPeriod}</span>:<span className="text-slate-500">Sin deuda identificada</span>}</td></tr>)}</tbody>
+                      </table>
+                    </div>}
+                  </section>;
+                })}
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
       {pending?.kind === "advance" && (
         <ConfirmationDialog
           title={actions[pending.period.status.code] ?? "Avanzar período"}
