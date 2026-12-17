@@ -36,11 +36,7 @@ export class DirectoryController {
 
   @Get("people/:id/profile")
   @RequirePermission("PERSONAS","view")
-  async personProfile(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){
-    const identity=profileCode(profile),ownPersonId=await this.access.getPersonId(identity,email);
-    if(identity==="COLABORADOR"&&ownPersonId!==id)throw new ForbiddenException("El perfil Colaborador solo puede consultar su propio Perfil 360");
-    return this.repository.getPersonProfile(id,await this.scope(profile,email));
-  }
+  async personProfile(@Param("id") id:string){return this.repository.getPersonProfile(id)}
 
   @Get("teams")
   @RequirePermission("EQUIPOS","view")
