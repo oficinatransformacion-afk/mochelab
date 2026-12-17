@@ -24,4 +24,16 @@ describe("DirectoryController people directory",()=>{
     expect(repository.peopleFilterOptions).toHaveBeenCalledWith();
     expect(access.getTeamScope).not.toHaveBeenCalled();
   });
+
+  it("opens a complete Perfil 360 without applying the logged-in user's team scope",async()=>{
+    const repository={getPersonProfile:vi.fn().mockResolvedValue({id:"person-2",assignments:[]})};
+    const access={getTeamScope:vi.fn(),getPersonId:vi.fn()};
+    const controller=new DirectoryController(repository as never,access as never,{} as never,{} as never);
+
+    await controller.personProfile("person-2");
+
+    expect(repository.getPersonProfile).toHaveBeenCalledWith("person-2");
+    expect(access.getTeamScope).not.toHaveBeenCalled();
+    expect(access.getPersonId).not.toHaveBeenCalled();
+  });
 });

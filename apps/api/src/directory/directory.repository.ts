@@ -97,12 +97,12 @@ export class DirectoryRepository {
     return{companies:unique(rows.map(row=>row.company.name)),managements:uniqueValues(rows.map(row=>row.management)),divisions:uniqueValues(rows.map(row=>row.division)),statuses:unique(rows.map(row=>row.status.name))};
   }
 
-  async getPersonProfile(id:string,teamIds:string[]|null=null){
+  async getPersonProfile(id:string){
     const person=await this.prisma.person.findFirst({
-      where:{id,assignments:teamIds===null?undefined:{some:{teamId:{in:teamIds}}}},
-      include:{company:true,organizationalUnit:true,management:true,division:true,businessPartner:true,businessPartnerValue:true,occupationLevel:true,status:true,maturityResults:{where:teamIds===null?undefined:{role:{assignments:{some:{personId:id,teamId:{in:teamIds}}}}},include:{period:true,level:true,role:true,selfAssessment:{select:{submissionMode:true}},modelVersion:{select:{version:true,assessmentModel:{select:{name:true}}}}},orderBy:{evaluatedAt:"desc"}},assignments:{where:teamIds===null?undefined:{teamId:{in:teamIds}},include:{role:true,team:{include:{program:true}},status:true,onboardingStatus:true,courses:{include:{course:{include:{module:true}},status:true},orderBy:{course:{name:"asc"}}}},orderBy:{startDate:"desc"}}},
+      where:{id},
+      include:{company:true,organizationalUnit:true,management:true,division:true,businessPartner:true,businessPartnerValue:true,occupationLevel:true,status:true,maturityResults:{include:{period:true,level:true,role:true,selfAssessment:{select:{submissionMode:true}},modelVersion:{select:{version:true,assessmentModel:{select:{name:true}}}}},orderBy:{evaluatedAt:"desc"}},assignments:{include:{role:true,team:{include:{program:true}},status:true,onboardingStatus:true,courses:{include:{course:{include:{module:true}},status:true},orderBy:{course:{name:"asc"}}}},orderBy:{startDate:"desc"}}},
     });
-    if(!person)throw new NotFoundException("No se encontró la persona o no pertenece a tus equipos");
+    if(!person)throw new NotFoundException("No se encontró la persona");
     const values=await this.prisma.catalogValue.findMany({where:{id:{in:[person.managementId,person.divisionId].filter((x):x is string=>Boolean(x))}},select:{id:true,name:true}}),value=(id:string|null)=>values.find(x=>x.id===id)??null;
     return{...person,management:value(person.managementId),division:value(person.divisionId),createdAt:person.createdAt.toISOString(),updatedAt:person.updatedAt.toISOString(),maturityResults:person.maturityResults.map(m=>({...m,selfAssessment:m.selfAssessment??{submissionMode:"SELF" as const},score:m.score.toString(),selfAssessmentScore:m.selfAssessmentScore?.toString()??null,calibratedScore:m.calibratedScore?.toString()??null,evaluatedAt:m.evaluatedAt.toISOString().slice(0,10)})),assignments:person.assignments.map(a=>({...a,startDate:a.startDate?.toISOString().slice(0,10)??null,endDate:a.endDate?.toISOString().slice(0,10)??null,courses:a.courses.map(c=>({...c,score:c.score?.toString()??null,startDate:c.startDate?.toISOString().slice(0,10)??null,endDate:c.endDate?.toISOString().slice(0,10)??null}))}))};
   }

@@ -38,6 +38,27 @@ describe("DirectoryRepository assignment scope", () => {
     expect(prisma.person.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
   });
 
+  it("loads every assignment and maturity result in Perfil 360 without a team filter", async () => {
+    const prisma = {
+      person: { findFirst: vi.fn().mockResolvedValue({
+        id:"person-1",managementId:null,divisionId:null,createdAt:new Date("2026-01-01"),updatedAt:new Date("2026-01-02"),
+        maturityResults:[],assignments:[],
+      }) },
+      catalogValue: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const repository = new DirectoryRepository(prisma as never);
+
+    await repository.getPersonProfile("person-1");
+
+    expect(prisma.person.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where:{id:"person-1"},
+      include:expect.objectContaining({
+        assignments:expect.not.objectContaining({where:expect.anything()}),
+        maturityResults:expect.not.objectContaining({where:expect.anything()}),
+      }),
+    }));
+  });
+
   it("returns the focus area id required to edit a team", async () => {
     const prisma = {
       team: {
