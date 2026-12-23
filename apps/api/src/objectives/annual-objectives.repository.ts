@@ -63,7 +63,9 @@ export class AnnualObjectivesRepository {
     const levelId = this.text(input, "levelId")!;
     const level = await this.level(levelId, allowHistoricalEquipo);
     const teamId = this.text(input, "teamId", false);
-    const corporateObjectiveId = this.text(input, "corporateObjectiveId", false);
+    const focusAreaId = this.text(input, "focusAreaId")!;
+    const requestedCorporateId = this.text(input, "corporateObjectiveId", false);
+    const corporateObjectiveId = level.code === "NEGOCIO" ? null : requestedCorporateId;
     if (level.code === "CORPORATIVO") {
       if (!isAdmin) throw new BadRequestException("Solo un administrador puede crear o editar objetivos corporativos");
       if (teamId || corporateObjectiveId) throw new BadRequestException("Un objetivo corporativo no debe tener Negocio, Programa ni Objetivo Corporativo");
@@ -77,10 +79,10 @@ export class AnnualObjectivesRepository {
       const team = await this.prisma.team.findUnique({ where: { id: teamId }, select: { strategicType: true } });
       if (!team || team.strategicType !== level.code) throw new BadRequestException(`El equipo seleccionado debe estar clasificado como ${level.name}`);
     }
-    if (level.code !== "CORPORATIVO") {
+    if (level.code === "PROGRAMA") {
       if (!corporateObjectiveId) throw new BadRequestException("Objetivo Corporativo es obligatorio");
-      const parent = await this.prisma.objective.findFirst({ where: { id: corporateObjectiveId, year, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" }, isSystemPlaceholder: false } });
-      if (!parent) throw new BadRequestException("El Objetivo Corporativo debe estar activo y pertenecer al mismo año");
+      const parent = await this.prisma.objective.findFirst({ where: { id: corporateObjectiveId, year, focusAreaId, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" }, isSystemPlaceholder: false } });
+      if (!parent) throw new BadRequestException("El Objetivo Corporativo debe estar activo y pertenecer al mismo año y área de enfoque");
     }
     return { year, level, levelId, teamId, corporateObjectiveId };
   }
@@ -121,12 +123,16 @@ export class AnnualObjectivesRepository {
   async update(id: string, input: Input, teamIds: string[] | null, userId: string | undefined, isAdmin: boolean) {
     const current = await this.prisma.objective.findUnique({ where: { id } });
     if (!current || current.isSystemPlaceholder) throw new NotFoundException("No se encontró el objetivo anual");
-    const merged: Input = { year: input.year ?? current.year, levelId: input.levelId ?? current.levelId, teamId: input.teamId === undefined ? current.teamId : input.teamId, corporateObjectiveId: input.corporateObjectiveId === undefined ? current.corporateObjectiveId : input.corporateObjectiveId };
+    const merged: Input = { year: input.year ?? current.year, levelId: input.levelId ?? current.levelId, focusAreaId: input.focusAreaId === undefined ? current.focusAreaId : input.focusAreaId, teamId: input.teamId === undefined ? current.teamId : input.teamId, corporateObjectiveId: input.corporateObjectiveId === undefined ? current.corporateObjectiveId : input.corporateObjectiveId };
     const currentLevel = await this.prisma.catalogValue.findUnique({ where: { id: current.levelId }, select: { code: true } });
     const requestedLevelId = String(merged.levelId ?? "");
     const validated = await this.validateObjective(merged, isAdmin, currentLevel?.code === "EQUIPO" && requestedLevelId === current.levelId);
     if (teamIds !== null && validated.teamId && !teamIds.includes(validated.teamId)) throw new BadRequestException("El equipo no está permitido para esta cuenta");
     const data: Prisma.ObjectiveUpdateInput = { year: validated.year, level: { connect: { id: validated.levelId } }, team: validated.teamId ? { connect: { id: validated.teamId } } : { disconnect: true }, business: { disconnect: true }, program: { disconnect: true }, corporateObjective: validated.corporateObjectiveId ? { connect: { id: validated.corporateObjectiveId } } : { disconnect: true }, parent: validated.corporateObjectiveId ? { connect: { id: validated.corporateObjectiveId } } : { disconnect: true } };
+    if (validated.level.code === "NEGOCIO" && current.parentId && current.parentId !== current.corporateObjectiveId) {
+      const legacyParent = await this.prisma.objective.findUnique({ where: { id: current.parentId }, select: { level: { select: { code: true } } } });
+      if (legacyParent?.level.code !== "CORPORATIVO") delete data.parent;
+    }
     if (input.objective !== undefined) data.objective = this.text(input, "objective")!;
     if (input.focusAreaId !== undefined) data.focusArea = { connect: { id: this.text(input, "focusAreaId")! } };
     if (input.typeId !== undefined) data.type = { connect: { id: this.text(input, "typeId")! } };
