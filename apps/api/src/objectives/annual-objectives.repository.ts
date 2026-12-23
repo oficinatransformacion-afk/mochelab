@@ -3,6 +3,12 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "../database/prisma.service";
 
 type Input = Record<string, unknown>;
+const quarterRank: Readonly<Record<string, number | undefined>> = {
+  Q1: 1,
+  Q2: 2,
+  Q3: 3,
+  Q4: 4,
+};
 
 @Injectable()
 export class AnnualObjectivesRepository {
@@ -101,7 +107,21 @@ export class AnnualObjectivesRepository {
   async list(years: number[] = [], search = "", teamIds: string[] | null = null) {
     const where: Prisma.ObjectiveWhereInput = { isSystemPlaceholder: false, year: years.length ? { in: years } : undefined, ...this.scopeWhere(teamIds), OR: search.trim() ? [{ objective: { contains: search.trim(), mode: "insensitive" } }, { keyResults: { some: { keyResult: { contains: search.trim(), mode: "insensitive" } } } }] : undefined };
     const rows = await this.prisma.objective.findMany({ where, orderBy: [{ year: "desc" }, { sourceId: "desc" }], include: { level: true, team: { select: { id: true, sourceId: true, name: true, strategicType: true } }, business: true, program: true, focusArea: true, type: true, recordStatus: true, corporateObjective: { select: { id: true, sourceId: true, objective: true } }, keyResults: { include: { cycle: true, direction: true, unit: true, resultStatus: true, recordStatus: true }, orderBy: [{ cycle: { sortOrder: "asc" } }, { sourceId: "asc" }] }, _count: { select: { initiatives: true, keyResults: true } } } });
-    return rows.map(row => ({ ...row, sourceId: String(row.sourceId), corporateObjective: row.corporateObjective ? { ...row.corporateObjective, sourceId: String(row.corporateObjective.sourceId) } : null, keyResults: row.keyResults.map(kr => ({ ...kr, sourceId: String(kr.sourceId), baseline: kr.baseline === null ? null : Number(kr.baseline), target: kr.target === null ? null : Number(kr.target), actual: kr.actual === null ? null : Number(kr.actual), achievement: kr.achievement === null ? null : Number(kr.achievement) })) }));
+    return rows.map(row => ({
+      ...row,
+      sourceId: String(row.sourceId),
+      corporateObjective: row.corporateObjective ? { ...row.corporateObjective, sourceId: String(row.corporateObjective.sourceId) } : null,
+      keyResults: row.keyResults
+        .toSorted((a, b) => (quarterRank[b.cycle.code] ?? 0) - (quarterRank[a.cycle.code] ?? 0))
+        .map(kr => ({
+          ...kr,
+          sourceId: String(kr.sourceId),
+          baseline: kr.baseline === null ? null : Number(kr.baseline),
+          target: kr.target === null ? null : Number(kr.target),
+          actual: kr.actual === null ? null : Number(kr.actual),
+          achievement: kr.achievement === null ? null : Number(kr.achievement),
+        })),
+    }));
   }
 
   async create(input: Input, teamIds: string[] | null, userId: string | undefined, isAdmin: boolean) {
