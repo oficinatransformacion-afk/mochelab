@@ -860,6 +860,7 @@ model Objective {
   businessId            String?       @map("business_id") @db.Uuid
   programId             String?       @map("program_id") @db.Uuid
   corporateObjectiveId  String?       @map("corporate_objective_id") @db.Uuid
+  consolidatedIntoId    String?       @map("consolidated_into_id") @db.Uuid
   focusAreaId           String        @map("focus_area_id") @db.Uuid
   year                  Int           @db.SmallInt
   cycleId               String        @map("cycle_id") @db.Uuid
@@ -888,6 +889,8 @@ model Objective {
   program               Program?      @relation(fields: [programId], references: [id])
   corporateObjective    Objective?    @relation("CorporateObjectiveHierarchy", fields: [corporateObjectiveId], references: [id])
   alignedObjectives     Objective[]   @relation("CorporateObjectiveHierarchy")
+  consolidatedInto      Objective?    @relation("ObjectiveConsolidation", fields: [consolidatedIntoId], references: [id], onDelete: Restrict)
+  consolidatedObjectives Objective[]  @relation("ObjectiveConsolidation")
   focusArea             CatalogValue  @relation("ObjectiveFocusArea", fields: [focusAreaId], references: [id])
   cycle                 CatalogValue  @relation("ObjectiveCycle", fields: [cycleId], references: [id])
   direction             CatalogValue  @relation("ObjectiveDirection", fields: [directionId], references: [id])
@@ -903,6 +906,7 @@ model Objective {
   @@index([teamId, year, cycleId])
   @@index([parentId])
   @@index([corporateObjectiveId])
+  @@index([consolidatedIntoId])
   @@index([businessId, year])
   @@index([programId, year])
   @@map("objective")
