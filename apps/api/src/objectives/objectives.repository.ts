@@ -20,7 +20,7 @@ export class ObjectivesRepository {
  private async validateBusinessRules(data:{levelId:string;teamId:string|null;parentId:string|null;year:number;cycleId:string;focusAreaId:string},isAdmin:boolean){
   const level=await this.prisma.catalogValue.findFirst({where:{id:data.levelId,catalog:{code:"NIVEL_OBJETIVO"}},select:{code:true}});if(!level)throw new BadRequestException("El nivel del objetivo no es válido");
   if(level.code==="CORPORATIVO"){if(!isAdmin)throw new BadRequestException("Solo un administrador puede crear o editar objetivos corporativos");if(data.teamId||data.parentId)throw new BadRequestException("Un objetivo corporativo no debe tener equipo ni objetivo padre");return}
-  if(level.code==="EQUIPO"){if(!data.teamId||!data.parentId)throw new BadRequestException("Un objetivo de equipo requiere equipo y objetivo corporativo padre");const parent=await this.prisma.objective.findUnique({where:{id:data.parentId},include:{level:true,recordStatus:true}});if(!parent||parent.isSystemPlaceholder||parent.level.code!=="CORPORATIVO")throw new BadRequestException("El objetivo padre debe ser corporativo");if(parent.recordStatus.code!=="ACTIVO")throw new BadRequestException("El objetivo corporativo padre debe estar activo");if(parent.year!==data.year||parent.focusAreaId!==data.focusAreaId)throw new BadRequestException("El objetivo padre debe pertenecer al mismo año y área de enfoque");}
+  if(level.code==="EQUIPO"){if(!data.teamId||!data.parentId)throw new BadRequestException("Un objetivo de equipo requiere equipo y objetivo corporativo padre");const parent=await this.prisma.objective.findUnique({where:{id:data.parentId},include:{level:true,recordStatus:true}});if(!parent||parent.isSystemPlaceholder||parent.consolidatedIntoId||parent.level.code!=="CORPORATIVO")throw new BadRequestException("El objetivo padre debe ser corporativo");if(parent.recordStatus.code!=="ACTIVO")throw new BadRequestException("El objetivo corporativo padre debe estar activo");if(parent.year!==data.year||parent.focusAreaId!==data.focusAreaId)throw new BadRequestException("El objetivo padre debe pertenecer al mismo año y área de enfoque");}
  }
  private async validateReferences(input:Input){
   const mapping:Record<string,string>={levelId:"NIVEL_OBJETIVO",focusAreaId:"AREA_ENFOQUE",cycleId:"CICLO",directionId:"DIRECCION_INDICADOR",typeId:"TIPO_OBJETIVO",unitId:"UNIDAD_KR",resultStatusId:"ESTADO_RESULTADO_CLAVE",recordStatusId:"ESTADO_REGISTRO_OBJETIVO"};
@@ -30,15 +30,15 @@ export class ObjectivesRepository {
    if(supplied.some(([key,catalog])=>!values.some(value=>value.id===input[key]&&value.catalog.code===catalog)))throw new BadRequestException("Uno o más valores seleccionados no pertenecen al catálogo correspondiente");
   }
   if(input.teamId){const exists=await this.prisma.team.count({where:{id:String(input.teamId)}});if(!exists)throw new BadRequestException("El equipo seleccionado no existe")}
-  if(input.parentId){const exists=await this.prisma.objective.count({where:{id:String(input.parentId),isSystemPlaceholder:false}});if(!exists)throw new BadRequestException("El objetivo padre no existe")}
+  if(input.parentId){const exists=await this.prisma.objective.count({where:{id:String(input.parentId),isSystemPlaceholder: false, consolidatedIntoId: null}});if(!exists)throw new BadRequestException("El objetivo padre no existe")}
  }
 
  async options(teamIds:string[]|null=null){
   const [values,teams,parents,years]=await Promise.all([
    this.prisma.catalogValue.findMany({where:{active:true,catalog:{code:{in:[...catalogCodes]},active:true}},orderBy:[{catalog:{code:"asc"}},{sortOrder:"asc"},{name:"asc"}],select:{id:true,code:true,name:true,catalog:{select:{code:true}}}}),
    this.prisma.team.findMany({where:teamIds===null?undefined:{id:{in:teamIds}},orderBy:{sourceId:"asc"},select:{id:true,sourceId:true,program:{select:{name:true}}}}),
-   this.prisma.objective.findMany({where:{isSystemPlaceholder:false,recordStatus:{code:"ACTIVO"},level:{code:"CORPORATIVO"}},orderBy:{sourceId:"desc"},select:{id:true,sourceId:true,objective:true,year:true,cycleId:true,focusAreaId:true}}),
-   this.prisma.objective.findMany({where:{isSystemPlaceholder:false},select:{year:true},distinct:["year"],orderBy:{year:"desc"}}),
+   this.prisma.objective.findMany({where:{isSystemPlaceholder: false, consolidatedIntoId: null,recordStatus:{code:"ACTIVO"},level:{code:"CORPORATIVO"}},orderBy:{sourceId:"desc"},select:{id:true,sourceId:true,objective:true,year:true,cycleId:true,focusAreaId:true}}),
+   this.prisma.objective.findMany({where:{isSystemPlaceholder: false, consolidatedIntoId: null},select:{year:true},distinct:["year"],orderBy:{year:"desc"}}),
   ]);
   const catalogs=Object.fromEntries(catalogCodes.map(code=>[code,values.filter(v=>v.catalog.code===code).map(({catalog:_,...v})=>v)]));
   return {catalogs,teams,parents:parents.map(p=>({...p,sourceId:String(p.sourceId) })),years:years.map(item=>item.year)};
@@ -50,7 +50,7 @@ export class ObjectivesRepository {
   const teamWhere:any=teamIds===null
    ?requestedTeams.length?{OR:[...(corporate?[{teamId:null}]:[]),...(requestedIds.length?[{teamId:{in:requestedIds}}]:[])]}:{}
    :{teamId:{in:requestedTeams.length?requestedIds.filter(id=>teamIds.includes(id)):teamIds}};
-  const where:any={isSystemPlaceholder:false,year:years.length?{in:years}:undefined,...teamWhere,cycleId:filters?.cycleIds?.length?{in:filters.cycleIds}:undefined,recordStatusId:filters?.statusIds?.length?{in:filters.statusIds}:undefined,AND:search?.trim()?{OR:[{objective:{contains:search.trim(),mode:"insensitive"}},{keyResult:{contains:search.trim(),mode:"insensitive"}}]}:undefined};
+  const where:any={isSystemPlaceholder: false, consolidatedIntoId: null,year:years.length?{in:years}:undefined,...teamWhere,cycleId:filters?.cycleIds?.length?{in:filters.cycleIds}:undefined,recordStatusId:filters?.statusIds?.length?{in:filters.statusIds}:undefined,AND:search?.trim()?{OR:[{objective:{contains:search.trim(),mode:"insensitive"}},{keyResult:{contains:search.trim(),mode:"insensitive"}}]}:undefined};
   const include={level:{select:{id:true,code:true,name:true}},team:{select:{id:true,sourceId:true,program:{select:{name:true}}}},focusArea:{select:{id:true,code:true,name:true}},cycle:{select:{id:true,code:true,name:true}},direction:{select:{id:true,code:true,name:true}},type:{select:{id:true,code:true,name:true}},unit:{select:{id:true,code:true,name:true}},resultStatus:{select:{id:true,code:true,name:true}},recordStatus:{select:{id:true,code:true,name:true}},parent:{select:{id:true,sourceId:true,objective:true}},_count:{select:{children:true,initiatives:true}}} as const;
   if(!filters?.page){const rows=await this.prisma.objective.findMany({where,orderBy:[{year:"desc"},{sourceId:"desc"}],include});return rows.map(row=>this.dto(row))}
   const page=Math.max(1,filters.page),pageSize=Math.min(100,Math.max(1,filters.pageSize??10));
@@ -80,6 +80,7 @@ export class ObjectivesRepository {
   const current=await this.prisma.objective.findUnique({where:{id}});
   if(!current)throw new NotFoundException("No se encontró el objetivo");
   if(current.isSystemPlaceholder)throw new BadRequestException("Los objetivos técnicos son administrados automáticamente");
+  if(current.consolidatedIntoId)throw new BadRequestException("El objetivo está consolidado en otro objetivo anual");
   this.assertTeam(current.teamId,teamIds);
   this.assertTeam(input.teamId===undefined?current.teamId:input.teamId,teamIds);
   if(input.parentId===id)throw new BadRequestException("Un objetivo no puede depender de sí mismo");
