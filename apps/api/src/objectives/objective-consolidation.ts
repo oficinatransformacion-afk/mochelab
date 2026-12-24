@@ -3,6 +3,10 @@ import { Prisma } from "@prisma/client";
 export interface ObjectiveConsolidationGroup {
   principal: string;
   redundant: string[];
+  approvedTypes?: Record<string, string>;
+  expectedKeyResultIds?: string[];
+  expectedInitiativeIds?: string[];
+  expectedInitiativeCount?: number;
 }
 
 const normalizeTitle = (title: string) =>
@@ -28,6 +32,7 @@ export async function consolidateObjectives(
       where: { sourceId: { in: [group.principal, ...group.redundant].map(id => BigInt(id)) } },
       include: {
         level: { select: { code: true } },
+        type: { select: { name: true } },
         team: { select: { strategicType: true } },
         keyResults: { orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, objectiveId: true } },
       },
@@ -38,7 +43,7 @@ export async function consolidateObjectives(
     }
     const context = (row: typeof principal) => JSON.stringify([
       row.year, row.teamId, row.levelId, row.focusAreaId, normalizeTitle(row.objective),
-      row.typeId, row.recordStatusId, row.parentId, row.corporateObjectiveId, row.businessId, row.programId,
+      row.recordStatusId, row.parentId, row.corporateObjectiveId, row.businessId, row.programId,
     ]);
     if (
       !principal.team || principal.team.strategicType !== principal.level.code ||
@@ -47,6 +52,17 @@ export async function consolidateObjectives(
       records.some(row => row.isSystemPlaceholder || row.consolidatedIntoId || context(row) !== context(principal))
     ) {
       throw new Error(`Grupo #${group.principal}: contexto distinto, objetivo protegido o registro ya consolidado`);
+    }
+    const approvedTypes = group.approvedTypes;
+    if (approvedTypes) {
+      if (
+        Object.keys(approvedTypes).length !== records.length ||
+        records.some(row => approvedTypes[String(row.sourceId)] !== row.type.name)
+      ) {
+        throw new Error(`Grupo #${group.principal}: los tipos actuales no coinciden con los aprobados`);
+      }
+    } else if (records.some(row => row.typeId !== principal.typeId)) {
+      throw new Error(`Grupo #${group.principal}: hay tipos distintos sin aprobación explícita`);
     }
     const redundant = records.filter(row => row.id !== principal.id);
     const redundantIds = redundant.map(row => row.id);
@@ -80,6 +96,16 @@ export async function consolidateObjectives(
       keyResults: keyResults.map(row => String(row.sourceId)),
       initiatives: initiatives.map(row => String(row.sourceId)),
     };
+    const sameIds = (expected: string[], actual: string[]) =>
+      expected.length === actual.length && new Set(expected).size === expected.length &&
+      actual.every(id => expected.includes(id));
+    if (
+      (group.expectedKeyResultIds && !sameIds(group.expectedKeyResultIds, detail.keyResults)) ||
+      (group.expectedInitiativeIds && !sameIds(group.expectedInitiativeIds, detail.initiatives)) ||
+      (group.expectedInitiativeCount !== undefined && group.expectedInitiativeCount !== detail.initiatives.length)
+    ) {
+      throw new Error(`Grupo #${group.principal}: las referencias cambian con respecto al plan aprobado`);
+    }
     if (apply) {
       await tx.keyResult.updateMany({ where: { id: { in: keyResultIds } }, data: { objectiveId: principal.id } });
       await tx.initiative.updateMany({
@@ -97,6 +123,7 @@ export async function consolidateObjectives(
         recordId: principal.id,
         oldValue: {
           redundant: redundant.map(row => ({ id: row.id, sourceId: String(row.sourceId) })),
+          approvedTypes: approvedTypes ?? undefined,
           keyResults: keyResults.map(({ id, objectiveId }) => ({ id, objectiveId })),
           initiatives: initiatives.map(({ id, objectiveId, keyResultId }) => ({ id, objectiveId, keyResultId })),
         },
