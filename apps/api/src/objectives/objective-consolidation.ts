@@ -4,6 +4,10 @@ export interface ObjectiveConsolidationGroup {
   principal: string;
   redundant: string[];
   approvedTypes?: Record<string, string>;
+  approvedHierarchy?: {
+    original: Record<string, { parent: string | null; corporate: string | null }>;
+    corporate: string | null;
+  };
   expectedKeyResultIds?: string[];
   expectedInitiativeIds?: string[];
   expectedInitiativeCount?: number;
@@ -33,6 +37,8 @@ export async function consolidateObjectives(
       include: {
         level: { select: { code: true } },
         type: { select: { name: true } },
+        parent: { select: { sourceId: true, level: { select: { code: true } } } },
+        corporateObjective: { select: { sourceId: true, level: { select: { code: true } } } },
         team: { select: { strategicType: true } },
         keyResults: { orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, objectiveId: true } },
       },
@@ -41,17 +47,54 @@ export async function consolidateObjectives(
     if (!principal || records.length !== group.redundant.length + 1) {
       throw new Error(`Grupo #${group.principal}: faltan registros en la base destino`);
     }
+    const hierarchy = group.approvedHierarchy;
     const context = (row: typeof principal) => JSON.stringify([
       row.year, row.teamId, row.levelId, row.focusAreaId, normalizeTitle(row.objective),
-      row.recordStatusId, row.parentId, row.corporateObjectiveId, row.businessId, row.programId,
+      row.recordStatusId, row.businessId, row.programId,
+      ...(hierarchy ? [] : [row.parentId, row.corporateObjectiveId]),
     ]);
     if (
       !principal.team || principal.team.strategicType !== principal.level.code ||
       !["NEGOCIO", "PROGRAMA"].includes(principal.level.code) ||
-      (principal.level.code === "PROGRAMA" && !principal.corporateObjectiveId) ||
+      (principal.level.code === "PROGRAMA" && !hierarchy && !principal.corporateObjectiveId) ||
       records.some(row => row.isSystemPlaceholder || row.consolidatedIntoId || context(row) !== context(principal))
     ) {
       throw new Error(`Grupo #${group.principal}: contexto distinto, objetivo protegido o registro ya consolidado`);
+    }
+    let finalCorporateId: string | null = null;
+    if (hierarchy) {
+      const sourceId = (link: { sourceId: bigint } | null) => link ? String(link.sourceId) : null;
+      if (
+        Object.keys(hierarchy.original).length !== records.length ||
+        records.some(row => {
+          const expected = hierarchy.original[String(row.sourceId)];
+          return !expected || expected.parent !== sourceId(row.parent) ||
+            expected.corporate !== sourceId(row.corporateObjective) ||
+            (row.parent && row.parent.level.code !== "CORPORATIVO") ||
+            (row.corporateObjective && row.corporateObjective.level.code !== "CORPORATIVO");
+        })
+      ) {
+        throw new Error(`Grupo #${group.principal}: los vínculos actuales no coinciden con los aprobados`);
+      }
+      if (principal.level.code === "NEGOCIO" && hierarchy.corporate !== null) {
+        throw new Error(`Grupo #${group.principal}: Negocio debe quedar sin corporativo`);
+      }
+      if (principal.level.code === "PROGRAMA") {
+        if (!hierarchy.corporate || !/^[1-9]\d*$/.test(hierarchy.corporate) ||
+          !records.some(row => sourceId(row.corporateObjective) === hierarchy.corporate)) {
+          throw new Error(`Grupo #${group.principal}: el corporativo debe existir en los vínculos aprobados`);
+        }
+        const corporate = await tx.objective.findFirst({
+          where: {
+            sourceId: BigInt(hierarchy.corporate), year: principal.year, focusAreaId: principal.focusAreaId,
+            level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" },
+            isSystemPlaceholder: false, consolidatedIntoId: null,
+          },
+          select: { id: true },
+        });
+        if (!corporate) throw new Error(`Grupo #${group.principal}: corporativo no vigente para el año y área`);
+        finalCorporateId = corporate.id;
+      }
     }
     const approvedTypes = group.approvedTypes;
     if (approvedTypes) {
@@ -95,6 +138,7 @@ export async function consolidateObjectives(
       redundant: group.redundant,
       keyResults: keyResults.map(row => String(row.sourceId)),
       initiatives: initiatives.map(row => String(row.sourceId)),
+      ...(hierarchy ? { corporate: hierarchy.corporate } : {}),
     };
     const sameIds = (expected: string[], actual: string[]) =>
       expected.length === actual.length && new Set(expected).size === expected.length &&
@@ -116,6 +160,12 @@ export async function consolidateObjectives(
         where: { id: { in: redundantIds } },
         data: { consolidatedIntoId: principal.id },
       });
+      if (hierarchy && (principal.parentId !== finalCorporateId || principal.corporateObjectiveId !== finalCorporateId)) {
+        await tx.objective.update({
+          where: { id: principal.id },
+          data: { parentId: finalCorporateId, corporateObjectiveId: finalCorporateId },
+        });
+      }
       await tx.audit.create({ data: {
         occurredAt: new Date(),
         action: "CONSOLIDATE",
@@ -124,6 +174,7 @@ export async function consolidateObjectives(
         oldValue: {
           redundant: redundant.map(row => ({ id: row.id, sourceId: String(row.sourceId) })),
           approvedTypes: approvedTypes ?? undefined,
+          hierarchy: hierarchy?.original,
           keyResults: keyResults.map(({ id, objectiveId }) => ({ id, objectiveId })),
           initiatives: initiatives.map(({ id, objectiveId, keyResultId }) => ({ id, objectiveId, keyResultId })),
         },
