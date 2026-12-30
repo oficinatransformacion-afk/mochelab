@@ -1,17 +1,213 @@
-import {useEffect,useMemo,useState} from "react";
-import {CheckCircle2,Search} from "lucide-react";
-import {apiUrl,demoHeaders} from "../directory/DirectoryShell";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, CheckCircle2, Send } from "lucide-react";
+import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
+import { ConfirmationDialog } from "../components/ConfirmationDialog";
+import { apiUrl, demoHeaders } from "../directory/DirectoryShell";
+import { AssessmentAction, MaturitySteps, ResponseProgress } from "./MaturityWorkflow";
 
-type Option={personRoleId:string;person:string;dni:string;role:string;teams:string[];submitted:boolean};
-type Behavior={id:string;statement:string;options:{code:string;label:string;value:number}[]};
-type Dimension={id:string;name:string;description?:string|null;behaviors:Behavior[]};
-type Form={personRoleId:string;person:string;role:string;team:string;period:{id:string;name:string;configurationVersion:string|null};canSubmit:boolean;dimensions:Dimension[]};
+type Candidate = { personRoleId: string; person: string; dni: string; role: string; teams: string[]; submitted: boolean };
+type Period = { id: string; name: string };
+type Form = {
+  personRoleId: string; person: string; role: string; team: string; canSubmit: boolean;
+  period: Period & { configurationVersion: string | null };
+  dimensions: { id: string; name: string; description: string | null; behaviors: {
+    id: string; statement: string; options: { code: string; label: string; value: number }[];
+  }[] }[];
+};
+type Receipt = { person: string; role: string; score: number };
+const api = `${apiUrl}/api/maturity/assisted`;
+const steps = ["Elegir persona y rol", "Registrar sus respuestas", "Registrar la asistencia"];
 
-export function AssistedAssessmentPage(){
- const[items,setItems]=useState<Option[]>([]),[period,setPeriod]=useState<{id:string;name:string}|null>(null),[selected,setSelected]=useState(""),[form,setForm]=useState<Form|null>(null),[answers,setAnswers]=useState<Record<string,number>>({}),[search,setSearch]=useState(""),[reason,setReason]=useState(""),[method,setMethod]=useState("ENTREVISTA"),[notes,setNotes]=useState(""),[confirmed,setConfirmed]=useState(false),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
- useEffect(()=>{fetch(`${apiUrl}/api/maturity/assisted/options`,{headers:demoHeaders}).then(async response=>{const body=await response.json();if(!response.ok)throw new Error(body.message??"No se pudieron cargar los pendientes");setPeriod(body.period);setItems(body.items)}).catch(error=>setMessage(error instanceof Error?error.message:"No se pudieron cargar los pendientes"))},[]);
- async function choose(id:string){setSelected(id);setForm(null);setAnswers({});setMessage("");if(!id)return;const response=await fetch(`${apiUrl}/api/maturity/assisted/self-assessment-form?personRoleId=${encodeURIComponent(id)}`,{headers:demoHeaders}),body=await response.json();if(!response.ok){setMessage(body.message??"No se pudo cargar la evaluación");return}setForm(body)}
- const behaviors=form?.dimensions.flatMap(dimension=>dimension.behaviors)??[],complete=behaviors.length>0&&behaviors.every(item=>answers[item.id]!==undefined),filtered=useMemo(()=>{const term=search.trim().toLocaleLowerCase("es");return items.filter(item=>!term||`${item.person} ${item.dni} ${item.role} ${item.teams.join(" ")}`.toLocaleLowerCase("es").includes(term))},[items,search]);
- async function submit(){if(!form||!complete||!reason.trim()||!method||!form.period.configurationVersion)return;setBusy(true);setMessage("");try{const response=await fetch(`${apiUrl}/api/maturity/assisted/self-assessments`,{method:"POST",headers:{...demoHeaders,"Content-Type":"application/json"},body:JSON.stringify({personRoleId:form.personRoleId,periodId:form.period.id,configurationVersion:form.period.configurationVersion,answers:behaviors.map(item=>({behaviorId:item.id,score:answers[item.id]})),assistanceReason:reason.trim(),assistanceMethod:method,assistanceNotes:notes.trim()||undefined,respondentConfirmed:confirmed})}),body=await response.json().catch(()=>({}));if(!response.ok){setMessage(body.message??"No se pudo registrar la evaluación asistida");return}setItems(current=>current.map(item=>item.personRoleId===form.personRoleId?{...item,submitted:true}:item));setMessage(`Evaluación asistida registrada. Puntaje preliminar: ${Number(body.score).toFixed(2)}.`);setForm(null);setSelected("");setAnswers({});setReason("");setNotes("");setConfirmed(false)}finally{setBusy(false)}}
- return <main className="min-h-screen bg-slate-100 text-slate-950"><div className="mx-auto max-w-[90rem] px-5 py-8"><p className="text-sm font-bold uppercase tracking-wider text-emerald-700">Madurez por rol</p><h1 className="mt-2 text-3xl font-bold">Evaluación asistida</h1><p className="mt-2 text-slate-600">Registra respuestas obtenidas directamente de una persona, sin suplantar su identidad.</p>{message&&<p className="mt-5 rounded-xl bg-amber-50 p-4 font-semibold text-amber-900">{message}</p>}{!period?<section className="mt-6 rounded-2xl border bg-white p-8 text-center"><h2 className="font-bold">No hay un período en Autoevaluación</h2><p className="mt-2 text-sm text-slate-500">Abre un período antes de registrar evaluaciones asistidas.</p></section>:<><section className="mt-6 rounded-2xl border bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">Período abierto</p><h2 className="mt-1 text-xl font-bold">{period.name}</h2><label className="relative mt-4 block"><Search className="absolute left-3 top-3 text-slate-400" size={18}/><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Buscar persona, DNI, rol o equipo" className="w-full rounded-xl border py-2.5 pl-10 pr-3"/></label><select value={selected} onChange={event=>void choose(event.target.value)} className="mt-3 w-full rounded-xl border bg-white px-4 py-3"><option value="">Selecciona una persona y rol</option>{filtered.map(item=><option key={item.personRoleId} value={item.personRoleId} disabled={item.submitted}>{item.person} · {item.dni} · {item.role} · Equipos {item.teams.join(", ")}{item.submitted?" · Enviada":""}</option>)}</select></section>{form&&<div className="mt-6 grid gap-6 xl:grid-cols-[1fr_22rem]"><section className="space-y-5"><div className="rounded-2xl bg-slate-950 p-5 text-white"><p className="text-sm text-emerald-400">Persona y rol</p><h2 className="mt-1 text-2xl font-bold">{form.person}</h2><p className="mt-1 text-slate-300">{form.role} · Equipos {form.team}</p></div>{form.dimensions.map(dimension=><article key={dimension.id} className="overflow-hidden rounded-2xl bg-white shadow-sm"><div className="border-b bg-slate-50 p-5"><h3 className="text-xl font-bold">{dimension.name}</h3>{dimension.description&&<p className="mt-1 text-sm text-slate-500">{dimension.description}</p>}</div><div className="divide-y">{dimension.behaviors.map((behavior,index)=><fieldset key={behavior.id} className="p-5"><legend className="font-semibold">{index+1}. {behavior.statement}</legend><div className={`mt-4 grid gap-3 ${behavior.options.length===2?"sm:grid-cols-2":"sm:grid-cols-3"}`}>{behavior.options.map(option=><label key={option.code} className={`cursor-pointer rounded-xl border p-4 ${answers[behavior.id]===option.value?"border-emerald-600 bg-emerald-50 ring-2 ring-emerald-600":"border-slate-200"}`}><input type="radio" className="sr-only" checked={answers[behavior.id]===option.value} onChange={()=>setAnswers(current=>({...current,[behavior.id]:option.value}))}/><b>{option.label}</b></label>)}</div></fieldset>)}</div></article>)}</section><aside className="h-fit rounded-2xl bg-white p-5 shadow-sm xl:sticky xl:top-5"><h2 className="font-bold">Trazabilidad de asistencia</h2><label className="mt-4 block text-sm font-semibold">Motivo *<textarea value={reason} onChange={event=>setReason(event.target.value)} rows={3} className="mt-2 w-full rounded-xl border p-3 font-normal" placeholder="Indica por qué la persona no pudo registrar directamente"/></label><label className="mt-4 block text-sm font-semibold">Medio utilizado *<select value={method} onChange={event=>setMethod(event.target.value)} className="mt-2 w-full rounded-xl border bg-white p-3 font-normal"><option value="ENTREVISTA">Entrevista</option><option value="REUNION_PRESENCIAL">Reunión presencial</option><option value="VIDEOLLAMADA">Videollamada</option><option value="LLAMADA">Llamada</option><option value="FORMULARIO_FISICO">Formulario físico</option></select></label><label className="mt-4 block text-sm font-semibold">Observaciones<textarea value={notes} onChange={event=>setNotes(event.target.value)} rows={3} className="mt-2 w-full rounded-xl border p-3 font-normal"/></label><label className="mt-4 flex items-start gap-3 rounded-xl bg-slate-50 p-3 text-sm"><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)} className="mt-1"/><span>La persona confirmó que estas respuestas representan su autoevaluación.</span></label><div className="mt-5 flex items-center gap-2 text-sm"><CheckCircle2 size={17} className={complete?"text-emerald-600":"text-slate-300"}/>{Object.keys(answers).length} de {behaviors.length} respuestas</div><button disabled={busy||!complete||!reason.trim()||!method} onClick={()=>void submit()} className="mt-5 w-full rounded-xl bg-emerald-500 p-3 font-bold disabled:bg-slate-300">{busy?"Registrando…":"Registrar evaluación asistida"}</button></aside></div>}</>}</div></main>
+export function AssistedAssessmentPage() {
+  const [items, setItems] = useState<Candidate[]>([]);
+  const [period, setPeriod] = useState<Period | null>(null);
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [form, setForm] = useState<Form | null>(null);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [step, setStep] = useState(0);
+  const [reason, setReason] = useState("");
+  const [method, setMethod] = useState("ENTREVISTA");
+  const [notes, setNotes] = useState("");
+  const [respondentConfirmed, setRespondentConfirmed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [opening, setOpening] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState("");
+  const [submitError, setSubmitError] = useState("");
+  const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  async function loadCandidates() {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`${api}/options`, { headers: demoHeaders });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message ?? "No se pudieron cargar los pendientes.");
+      setPeriod(body.period);
+      setItems(body.items);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudieron cargar los pendientes.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { void loadCandidates(); }, []);
+  useEffect(() => { heading.current?.focus(); }, [step, receipt]);
+
+  const term = search.trim().toLocaleLowerCase("es");
+  const pending = items.filter(item => !item.submitted);
+  const matches = pending.filter(item => `${item.person} ${item.dni} ${item.role} ${item.teams.join(" ")}`.toLocaleLowerCase("es").includes(term));
+  const behaviors = form?.dimensions.flatMap(dimension => dimension.behaviors) ?? [];
+  const answered = behaviors.filter(item => answers[item.id] !== undefined).length;
+  const complete = behaviors.length > 0 && answered === behaviors.length;
+  const canSubmit = Boolean(form?.canSubmit && form.period.configurationVersion && complete && reason.trim() && method);
+
+  async function openForm() {
+    if (!selectedId || opening) return;
+    if (form?.personRoleId === selectedId) { setStep(1); return; }
+    setOpening(true);
+    setError("");
+    try {
+      const response = await fetch(`${api}/self-assessment-form?personRoleId=${encodeURIComponent(selectedId)}`, { headers: demoHeaders });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message ?? "No se pudo abrir el formulario.");
+      setForm(body);
+      setAnswers({});
+      setReason("");
+      setMethod("ENTREVISTA");
+      setNotes("");
+      setRespondentConfirmed(false);
+      setReceipt(null);
+      setStep(1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo abrir el formulario.");
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  async function send() {
+    if (!form || !canSubmit || sending) return;
+    setSending(true);
+    setSubmitError("");
+    try {
+      const response = await fetch(`${api}/self-assessments`, {
+        method: "POST", headers: { ...demoHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          personRoleId: form.personRoleId, periodId: form.period.id, configurationVersion: form.period.configurationVersion,
+          answers: behaviors.map(item => ({ behaviorId: item.id, score: answers[item.id] })),
+          assistanceReason: reason.trim(), assistanceMethod: method, assistanceNotes: notes.trim() || undefined, respondentConfirmed,
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.message ?? "No se pudo registrar la autoevaluación.");
+      setReceipt({ person: form.person, role: form.role, score: Number(body.score) });
+      setItems(current => current.map(item => item.personRoleId === form.personRoleId ? { ...item, submitted: true } : item));
+      setForm(null);
+      setSelectedId("");
+      setAnswers({});
+      setConfirm(false);
+      setStep(0);
+    } catch (cause) {
+      setSubmitError(cause instanceof Error ? cause.message : "No se pudo registrar la autoevaluación.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <main className="min-h-screen bg-slate-100 text-slate-950">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      <header>
+        <h1 className="text-2xl font-bold sm:text-3xl">Evaluación asistida</h1>
+        <p className="mt-2 text-sm text-slate-600">Registra la autoevaluación con las respuestas que te da la persona.</p>
+        <a href="/madurez?vista=por-evaluar" className="mt-2 inline-block text-sm font-bold text-emerald-800 underline">Ir a Personas por evaluar</a>
+      </header>
+      {loading ? <LoadingState label="Buscando autoevaluaciones pendientes…"/>
+        : error && !period ? <ErrorState message={error} onRetry={() => void loadCandidates()}/>
+        : !period ? <EmptyState title="Sin período abierto" detail="Cuando se abra la autoevaluación de un período, aquí podrás seleccionar una persona y su rol."/>
+        : <>
+          <MaturitySteps steps={steps} active={step}/>
+          <p className="text-sm font-semibold text-slate-700 [overflow-wrap:anywhere]">Período · {period.name}</p>
+          {receipt && <section role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-950">
+            <h2 ref={heading} tabIndex={-1} className="flex items-center gap-2 font-bold"><CheckCircle2 size={19}/>Autoevaluación asistida enviada</h2>
+            <p className="mt-2 text-sm">{receipt.person} · {receipt.role} · Puntaje preliminar {receipt.score.toFixed(2)}</p>
+            <p className="mt-1 text-sm">Las respuestas están guardadas para la calibración.</p>
+          </section>}
+          {error && <ErrorState message={error} onRetry={() => void openForm()}/>}
+          {step === 0 && <section className="space-y-4 rounded-xl border bg-white p-4 sm:p-5">
+            <h2 className="text-lg font-bold">{receipt ? "Registrar otra autoevaluación" : steps[0]}</h2>
+            {pending.length ? <>
+              <label className="block text-sm font-semibold">Buscar persona, DNI, rol o equipo
+                <input type="search" value={search} onChange={event => { setSearch(event.target.value); setSelectedId(""); }} className="control mt-1 block w-full"/>
+              </label>
+              <label className="block text-sm font-semibold">Persona y rol pendientes
+                <select value={selectedId} onChange={event => setSelectedId(event.target.value)} className="control mt-1 block w-full" disabled={opening || !matches.length}>
+                  <option value="">Selecciona una opción</option>
+                  {matches.map(item => <option key={item.personRoleId} value={item.personRoleId}>{item.person} · {item.role} · {item.teams.join(", ")}</option>)}
+                </select>
+              </label>
+              <p className="text-sm text-slate-600">{matches.length ? `${matches.length} coincidencias pendientes.` : "No hay coincidencias. Prueba con otro nombre o equipo."}</p>
+              <button type="button" disabled={!selectedId || opening} onClick={() => void openForm()} className="brand-action w-full rounded-lg px-4 py-2 font-bold disabled:opacity-40 sm:w-auto">{opening ? "Abriendo formulario…" : "Abrir formulario"}</button>
+            </> : <p className="text-sm text-slate-600">No hay autoevaluaciones pendientes para los equipos a los que tienes acceso.</p>}
+          </section>}
+          {step > 0 && form && <>
+            <section className="rounded-xl border bg-white p-4 sm:p-5">
+              <button type="button" onClick={() => setStep(step - 1)} className="mb-3 inline-flex items-center gap-2 text-sm font-bold text-slate-700"><ArrowLeft size={17}/>{step === 1 ? "Cambiar persona o rol" : "Volver a las respuestas"}</button>
+              <h2 ref={heading} tabIndex={-1} className="text-lg font-bold">{steps[step]}</h2>
+              <p className="mt-2 break-words text-sm text-slate-700">{form.person} · {form.role} · {form.team}</p>
+            </section>
+            {step === 1 && <>
+              {!form.canSubmit && <EmptyState title="Autoevaluación no disponible" detail="Verifica si la autoevaluación ya fue enviada o si el período cerró."/>}
+              {form.canSubmit && !behaviors.length && <EmptyState title="Sin comportamientos" detail="El formulario de este rol aún no tiene comportamientos disponibles."/>}
+              {form.canSubmit && form.dimensions.map(dimension => <section key={dimension.id} className="min-w-0 divide-y rounded-xl border bg-white px-4 sm:px-5">
+                <div className="py-4"><h3 className="font-bold">{dimension.name}</h3>{dimension.description && <p className="mt-1 text-sm text-slate-600">{dimension.description}</p>}</div>
+                {dimension.behaviors.map(item => <fieldset key={item.id} className="min-w-0 py-4">
+                  <legend className="sr-only">{item.statement}</legend>
+                  <p className="font-semibold [overflow-wrap:anywhere]">{item.statement}</p>
+                  <div className="mt-3 grid gap-2 sm:grid-cols-2">{item.options.map(option => <label key={option.code} className={`flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${answers[item.id] === option.value ? "border-emerald-600 bg-emerald-50" : "border-slate-200"}`}>
+                    <input type="radio" name={item.id} checked={answers[item.id] === option.value} className="mt-1 shrink-0" onChange={() => setAnswers(current => ({ ...current, [item.id]: option.value }))}/>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{option.label}</span>
+                  </label>)}</div>
+                </fieldset>)}
+              </section>)}
+              {form.canSubmit && behaviors.length > 0 && <AssessmentAction>
+                <ResponseProgress answered={answered} total={behaviors.length}/>
+                <button type="button" disabled={!complete} onClick={() => setStep(2)} className="brand-action rounded-lg px-4 py-2 font-bold disabled:opacity-40">Continuar a datos de asistencia</button>
+              </AssessmentAction>}
+            </>}
+            {step === 2 && <>
+              <div className="space-y-4 rounded-xl border bg-white p-4 sm:p-5">
+                <label className="block text-sm font-semibold">Motivo de la asistencia (obligatorio)
+                  <textarea value={reason} onChange={event => setReason(event.target.value)} rows={3} className="control mt-1 w-full"/>
+                </label>
+                <label className="block text-sm font-semibold">Medio utilizado (obligatorio)
+                  <select value={method} onChange={event => setMethod(event.target.value)} className="control mt-1 block w-full">
+                    <option value="ENTREVISTA">Entrevista</option><option value="REUNION_PRESENCIAL">Reunión presencial</option><option value="VIDEOLLAMADA">Videollamada</option><option value="LLAMADA">Llamada</option><option value="FORMULARIO_FISICO">Formulario físico</option>
+                  </select>
+                </label>
+                <label className="block text-sm font-semibold">Observaciones (opcional)
+                  <textarea value={notes} onChange={event => setNotes(event.target.value)} rows={3} className="control mt-1 w-full"/>
+                </label>
+                <label className="flex items-start gap-3 rounded-lg bg-slate-50 p-3 text-sm">
+                  <input type="checkbox" className="mt-1" checked={respondentConfirmed} onChange={event => setRespondentConfirmed(event.target.checked)}/>
+                  <span>La persona confirmó que estas respuestas representan su autoevaluación.</span>
+                </label>
+              </div>
+              <AssessmentAction>
+                <p className="text-sm text-slate-700">{canSubmit ? "Las respuestas y los datos de asistencia están listos para enviar." : "Completa el motivo y el medio de asistencia para habilitar el envío."}</p>
+                <button type="button" disabled={!canSubmit} onClick={() => { setConfirm(true); setSubmitError(""); }} className="brand-action rounded-lg px-4 py-2 font-bold disabled:opacity-40">Revisar y enviar</button>
+              </AssessmentAction>
+            </>}
+          </>}
+        </>}
+      {confirm && form && <ConfirmationDialog title="Enviar autoevaluación asistida" description={`${form.person} · ${form.role}`}
+        icon={<Send size={20}/>} confirmLabel="Enviar autoevaluación" busy={sending} error={submitError} onClose={() => setConfirm(false)} onConfirm={() => void send()}>
+        <p className="text-sm text-slate-700">Se registrarán {answered} respuestas junto con los datos de la asistencia.</p>
+      </ConfirmationDialog>}
+    </div>
+  </main>;
 }

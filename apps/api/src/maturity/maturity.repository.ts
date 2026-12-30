@@ -1,14 +1,43 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import type { CalibrateRoleMaturity, SubmitSelfAssessment } from "@mochelab/shared";
+import type { Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 import { PrismaService } from "../database/prisma.service";
 import { MaturityScoringService } from "./maturity-scoring.service";
 import { MaturityPeriodService, type MaturityPeriodStatus } from "./maturity-period.service";
+import { planTeamReviews, usesTeamReviewRules, type ReviewerTeam } from "./team-review-rules";
 
 type ModelItemInput={behaviorId:string;weight:number;required?:boolean;responseScaleId?:string|null;maturityLevelId?:string|null};
 type ModelDimensionInput={code:string;name:string;description?:string;weight:number;items:ModelItemInput[]};
 type ModelSectionInput={code:string;name:string;type:"INTEGRAL"|"TECHNICAL"|"SOFT";weight:number;responseScaleId:string;dimensions:ModelDimensionInput[]};
 type ModelDefinitionInput={sections:ModelSectionInput[]};
 
+function averageOfSubmittedReviews(reviews: readonly { submittedAt: Date | null; score: Prisma.Decimal | null }[]): number | null {
+  if (!reviews.length) return null;
+
+  // Scores are stored to four decimal places. Sum at that precision before rounding the mean.
+  let total = 0;
+  for (const review of reviews) {
+    if (!review.submittedAt || review.score === null) return null;
+    total += Math.round(Number(review.score) * 10_000);
+  }
+  return Math.round(total / reviews.length) / 10_000;
+}
+
+function acceptsEvaluations(period: { active: boolean; status: { code: string } }): boolean {
+  return period.active && period.status.code === "AUTOEVALUACION";
+}
+
+type PeriodTeam = { id: string; sourceId: string };
+
+function teamsInScope(teams: PeriodTeam[], allowed: string[] | null): PeriodTeam[] {
+  const unique = new Map(teams.filter(team => allowed === null || allowed.includes(team.id)).map(team => [team.id, team]));
+  return [...unique.values()];
+}
+
+function resultTeams(teams: PeriodTeam[]) {
+  return { teamId: teams[0]?.id ?? null, teamIds: teams.map(team => team.id), team: teams.map(team => team.sourceId).join(", ") || "Sin equipo registrado" };
+}
 @Injectable()
 export class MaturityRepository {
   constructor(
@@ -40,24 +69,67 @@ export class MaturityRepository {
       : this.assignmentWindowWhere(period);
   }
 
-  private async periodPopulation(periodId:string){
-    const period=await this.prisma.period.findUnique({where:{id:periodId},select:{startDate:true,endDate:true}});
-    if(!period)throw new NotFoundException("No se encontró el período");
-    const configuredModels=await this.prisma.periodAssessmentModel.count({where:{periodId,active:true}});
-    const roleFilter=configuredModels?{periodAssessmentModels:{some:{periodId,active:true}}}:{observableBehaviors:{some:{active:true,behavior:{active:true,dimension:{active:true}}}}};
-    const assignmentWhere={...this.assignmentWindowWhere(period),role:roleFilter};
-    const [snapshotRows,dynamicEligibleRows,submittedRows,resultRows]=await Promise.all([
-      this.prisma.periodRoleEligibility.findMany({where:{periodId,personRole:{person:{status:{code:"ACTIVO"}}}},distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
-      this.prisma.personRole.findMany({where:assignmentWhere,distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
-      this.prisma.roleSelfAssessment.findMany({where:{periodId,role:roleFilter,person:{status:{code:"ACTIVO"}}},select:{personId:true,roleId:true}}),
-      this.prisma.roleMaturity.findMany({where:{periodId,role:roleFilter,person:{status:{code:"ACTIVO"}}},select:{calibratedAt:true,selfAssessmentId:true,legacyRecord:true,personId:true,roleId:true}}),
+  private async periodPopulation(periodId: string, db: Prisma.TransactionClient = this.prisma) {
+    const period = await db.period.findUnique({ where: { id: periodId }, select: { startDate: true, endDate: true } });
+    if (!period) throw new NotFoundException("No se encontró el período");
+    const configuredModels = await db.periodAssessmentModel.count({ where: { periodId, active: true } });
+    const roleFilter = configuredModels ? { periodAssessmentModels: { some: { periodId, active: true } } } :
+      { observableBehaviors: { some: { active: true, behavior: { active: true, dimension: { active: true } } } } };
+    const [snapshotRows, dynamicRows, submissions, results, cases] = await Promise.all([
+      db.periodRoleEligibility.findMany({ where: { periodId }, distinct: ["personId", "roleId"], select: { personId: true, roleId: true } }),
+      db.personRole.findMany({ where: { deletedAt: null, ...this.assignmentWindowWhere(period), role: roleFilter }, distinct: ["personId", "roleId"], select: { personId: true, roleId: true } }),
+      db.roleSelfAssessment.findMany({ where: { periodId, role: roleFilter, person: { status: { code: "ACTIVO" } } },
+        select: { personId: true, roleId: true, requiresLeaderReview: true, leaderReview: { select: { submittedAt: true, score: true } } } }),
+      db.roleMaturity.findMany({ where: { periodId, role: roleFilter, person: { status: { code: "ACTIVO" } } },
+        select: { personId: true, roleId: true, calibratedAt: true, selfAssessmentId: true } }),
+      db.maturityTeamCase.findMany({ where: { periodId }, select: { reviewers: { select: { submittedAt: true, score: true } } } }),
     ]);
-    const eligibleRows=snapshotRows.length?snapshotRows:dynamicEligibleRows;
-    const submitted=new Set(submittedRows.map(row=>`${row.personId}:${row.roleId}`)).size;
-    const results=new Set(resultRows.map(row=>`${row.personId}:${row.roleId}`));
-    const pendingCalibration=new Set(resultRows.filter(row=>row.selfAssessmentId!==null&&row.calibratedAt===null).map(row=>`${row.personId}:${row.roleId}`)).size;
-    const calibrated=Math.max(results.size-pendingCalibration,0);
-    return{eligibleRoles:eligibleRows.length,submitted,pendingSubmission:Math.max(eligibleRows.length-submitted,0),results:results.size,calibrated,pendingCalibration};
+    const key = (row: { personId: string; roleId: string }) => row.personId + ":" + row.roleId;
+    const eligible = snapshotRows.length ? snapshotRows : dynamicRows;
+    const submissionIds = new Set(submissions.map(key));
+    const resultIds = new Set(results.map(key));
+    const pendingCalibration = new Set(results.filter(row => row.selfAssessmentId !== null && row.calibratedAt === null).map(key)).size;
+    const pendingLeader = submissions.filter(row => row.requiresLeaderReview && (!row.leaderReview?.submittedAt || row.leaderReview.score === null)).length
+      + cases.reduce((sum, item) => sum + item.reviewers.filter(review => !review.submittedAt || review.score === null).length, 0);
+    return { eligibleRoles: eligible.length, submitted: submissionIds.size, pendingSubmission: eligible.filter(row => !submissionIds.has(key(row))).length,
+      pendingLeader, results: resultIds.size, calibrated: Math.max(resultIds.size - pendingCalibration, 0), pendingCalibration };
+  }
+
+  private async proposedTeamReviews(periodId: string, startDate: Date, endDate: Date, db: Prisma.TransactionClient) {
+    const models = await db.periodAssessmentModel.findMany({
+      where: { periodId, active: true }, select: { roleId: true, role: { select: { name: true } } },
+    });
+    const configured = new Set(models.filter(model => usesTeamReviewRules(model.role.name)).map(model => model.roleId));
+    if (!configured.size) return { configured, cases: [] };
+    const assignments = await db.personRole.findMany({
+      where: {
+        deletedAt: null, person: { status: { code: "ACTIVO" } },
+        AND: [{ OR: [{ startDate: null }, { startDate: { lte: endDate } }] }, { OR: [{ endDate: null }, { endDate: { gte: startDate } }] }],
+      },
+      select: { id: true, personId: true, roleId: true, teamId: true, developmentPathMode: true, role: { select: { name: true } },
+        team: { select: { id: true, sourceId: true, name: true } }, person: { select: { names: true, user: { select: { id: true, status: { select: { code: true } } } } } } },
+      orderBy: [{ team: { sourceId: "asc" } }, { id: "asc" }],
+    });
+    return { configured, cases: planTeamReviews(assignments.map(row => ({
+      ...row, standard: row.developmentPathMode === "STANDARD",
+      person: { names: row.person.names, userId: row.person.user?.status.code === "ACTIVO" ? row.person.user.id : null },
+    })), configured) };
+  }
+
+  async teamReviewPreview(periodId: string) {
+    const period = await this.prisma.period.findUnique({ where: { id: periodId }, include: { status: true } });
+    if (!period) throw new NotFoundException("No se encontró el período");
+    if (period.status.code === "PLANIFICADO") {
+      const { cases } = await this.proposedTeamReviews(periodId, period.startDate, period.endDate, this.prisma);
+      return { frozen: false, cases };
+    }
+    const cases = await this.prisma.maturityTeamCase.findMany({
+      where: { periodId }, include: { person: { select: { names: true } }, role: { select: { name: true } },
+        reviewers: { select: { reviewerId: true, reviewerName: true, teams: true } } },
+      orderBy: [{ role: { name: "asc" } }, { person: { names: "asc" } }],
+    });
+    return { frozen: true, cases: cases.map(item => ({ personId: item.personId, person: item.person.names, roleId: item.roleId, role: item.role.name,
+      teams: item.teams, reviewers: item.reviewers, issues: [] })) };
   }
 
   private async catalogValueId(catalogCode: string, valueCode: string): Promise<string> {
@@ -189,8 +261,6 @@ export class MaturityRepository {
         const configuredModels=await tx.periodAssessmentModel.findMany({where:{periodId:id,active:true},select:{modelVersion:{select:{status:true}}}});
         if(configuredModels.length===0)throw new BadRequestException("No se puede abrir la autoevaluación: el período no tiene modelos por rol");
         if(configuredModels.some(item=>item.modelVersion.status==="DRAFT"))throw new BadRequestException("No se puede abrir la autoevaluación: los modelos no pueden estar en borrador");
-        const population=await this.periodPopulation(id);
-        if(population.eligibleRoles===0)throw new BadRequestException("No se puede abrir la autoevaluación: no existen personas y roles elegibles");
         const anotherOpen = await tx.period.count({ where: { id: { not: id }, active: true, status: { code: "AUTOEVALUACION", catalog: { code: "ESTADO_PERIODO_MADUREZ" } } } });
         if (anotherOpen > 0) throw new BadRequestException("Ya existe otro período con la autoevaluación abierta");
         const snapshotCount=await tx.periodRoleEligibility.count({where:{periodId:id}});
@@ -203,13 +273,28 @@ export class MaturityRepository {
           const eligibleTeams=await tx.team.findMany({where:{status:{code:"ACTIVO"}},select:{id:true}});
           if(eligibleTeams.length)await tx.periodTeamEligibility.createMany({data:eligibleTeams.map(item=>({periodId:id,teamId:item.id}))});
         }
+        const { configured, cases } = await this.proposedTeamReviews(id, period.startDate, period.endDate, tx);
+        const invalid = cases.filter(item => item.issues.length);
+        if (invalid.length) throw new BadRequestException(`Hay ${invalid.length} casos con evaluadores por resolver. Revisa «Evaluadores por equipo» antes de abrir el período.`);
+        if (configured.size) {
+          await tx.periodAssessmentModel.updateMany({ where: { periodId: id, active: true, roleId: { in: [...configured] } }, data: { usesTeamReviewRules: true } });
+          const frozenCases = cases.map(item => ({ id: randomUUID(), item }));
+          await tx.maturityTeamCase.createMany({ data: frozenCases.map(({ id: caseId, item }) => ({
+            id: caseId, periodId: id, personId: item.personId, roleId: item.roleId, assignmentIds: item.assignmentIds, teams: item.teams,
+          })) });
+          await tx.maturityTeamReview.createMany({ data: frozenCases.flatMap(({ id: caseId, item }) =>
+            item.reviewers.map(reviewer => ({ ...reviewer, caseId }))) });
+        }
+        const population=await this.periodPopulation(id,tx);
+        if(population.eligibleRoles===0)throw new BadRequestException("No se puede abrir la autoevaluación: no existen personas y roles elegibles");
       }
       if(next==="CALIBRACION"){
-        const population=await this.periodPopulation(id);
-        if(population.submitted<population.eligibleRoles)throw new BadRequestException(`No se puede iniciar la calibración: faltan ${population.pendingSubmission} autoevaluaciones`);
+        const population=await this.periodPopulation(id,tx);
+        if(population.pendingSubmission)throw new BadRequestException(`No se puede iniciar la calibración: faltan ${population.pendingSubmission} autoevaluaciones`);
+        if(population.pendingLeader)throw new BadRequestException(`No se puede iniciar la calibración: faltan ${population.pendingLeader} evaluaciones externas`);
       }
       if (next === "CERRADO") {
-        const population=await this.periodPopulation(id);
+        const population=await this.periodPopulation(id,tx);
         if (population.pendingCalibration > 0) throw new BadRequestException(`No se puede cerrar: quedan ${population.pendingCalibration} calibraciones pendientes`);
       }
       const status = await tx.catalogValue.findFirst({ where: { code: next, active: true, catalog: { code: "ESTADO_PERIODO_MADUREZ", active: true } }, select: { id: true } });
@@ -217,7 +302,7 @@ export class MaturityRepository {
       const updated=await tx.period.update({ where: { id }, data: { statusId: status.id, active: !["CERRADO", "CANCELADO"].includes(next) }, include: { status: { select: { code: true, name: true } }, _count: { select: { selfAssessments: true, roleMaturities: true } } } });
       await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"STATUS_CHANGE",entity:"MATURITY_PERIOD",recordId:id,oldValue:this.snapshot(period),newValue:this.snapshot(updated),result:"OK",origin:"WEB"}});
       return updated;
-    });
+    }, { isolationLevel: "Serializable" });
   }
 
   async reopenPeriodForCalibration(id:string,justification:string,administratorId:string){
@@ -380,6 +465,67 @@ export class MaturityRepository {
     });
   }
 
+  private evaluateVersionedAssessment(configured: NonNullable<Awaited<ReturnType<MaturityRepository["versionedModel"]>>>, inputAnswers: SubmitSelfAssessment["answers"]) {
+    const sections = configured.modelVersion.sections;
+    const items = sections.flatMap(section => section.dimensions.flatMap(dimension =>
+      dimension.items.map(item => ({ item, dimension, scale: item.responseScale ?? section.responseScale }))));
+    const answers = new Map(inputAnswers.map(answer => [answer.behaviorId, answer]));
+    if (items.length === 0 || answers.size !== items.length || inputAnswers.length !== items.length ||
+        items.some(({ item }) => !answers.has(item.behaviorId))) {
+      throw new BadRequestException("Se deben responder todos y únicamente los comportamientos aplicables al rol");
+    }
+
+    const selectedOptions = new Map<string, { id: string; value: number; positive: boolean }>();
+    const levelGroups = new Map<string, { name: string; positive: number; total: number }>();
+    for (const { item, scale } of items) {
+      const answer = answers.get(item.behaviorId)!;
+      const option = scale.options.find(candidate => Number(candidate.numericValue) === answer.score);
+      if (!option) throw new BadRequestException(`La respuesta no pertenece a la escala configurada: ${item.statement}`);
+      selectedOptions.set(item.id, { id: option.id, value: Number(option.numericValue), positive: option.isPositive });
+      if (item.maturityLevel) {
+        const { code, name } = item.maturityLevel;
+        const group = levelGroups.get(code) ?? { name, positive: 0, total: 0 };
+        group.total++;
+        if (option.isPositive) group.positive++;
+        levelGroups.set(code, group);
+      }
+    }
+
+    const details: Array<{
+      scopeType: "SECTION" | "DIMENSION" | "LEVEL" | "TOTAL";
+      scopeCode: string; scopeName: string; score: number | null;
+      positiveCount: number | null; responseCount: number; completionPercentage: number | null; weight: number;
+    }> = [];
+    const rounded = (value: number) => Math.round(value * 10_000) / 10_000;
+    function weightedScore(entries: Array<{ score: number; weight: number }>) {
+      const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
+      if (totalWeight <= 0) throw new BadRequestException("El modelo no tiene comportamientos activos con pesos válidos");
+      return rounded(entries.reduce((sum, entry) => sum + entry.score * entry.weight, 0) / totalWeight);
+    }
+    const sectionScores = sections.map(section => {
+      const dimensionScores = section.dimensions.map(dimension => {
+        const weight = Number(dimension.weight);
+        const score = weightedScore(dimension.items.map(item => ({ score: selectedOptions.get(item.id)!.value, weight: Number(item.weight) })));
+        details.push({ scopeType: "DIMENSION", scopeCode: `${section.code}:${dimension.code}`, scopeName: dimension.name,
+          score, positiveCount: null, responseCount: dimension.items.length, completionPercentage: null, weight });
+        return { score, weight };
+      });
+      const score = weightedScore(dimensionScores);
+      const weight = Number(section.weight);
+      details.push({ scopeType: "SECTION", scopeCode: section.code, scopeName: section.name, score, positiveCount: null,
+        responseCount: section.dimensions.reduce((total, dimension) => total + dimension.items.length, 0), completionPercentage: null, weight });
+      return { score, weight };
+    });
+    for (const [code, group] of levelGroups) {
+      details.push({ scopeType: "LEVEL", scopeCode: code, scopeName: group.name, score: null,
+        positiveCount: group.positive, responseCount: group.total, completionPercentage: rounded(group.positive / group.total), weight: 1 });
+    }
+    const resultScore = weightedScore(sectionScores);
+    details.push({ scopeType: "TOTAL", scopeCode: "GLOBAL", scopeName: "Puntaje global", score: resultScore,
+      positiveCount: null, responseCount: items.length, completionPercentage: null, weight: 1 });
+    return { items, answers, selectedOptions, details, resultScore };
+  }
+
   async createDimension(input: { code: string; name: string; description?: string; weight: number }, administratorId: string) {
     if (!input.code.trim() || !input.name.trim() || input.weight <= 0) throw new BadRequestException("Código, nombre y peso positivo son obligatorios");
     return this.prisma.$transaction(async tx => { const row = await tx.maturityDimension.create({ data: { code: input.code.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_"), name: input.name.trim(), description: input.description?.trim() || null, weight: input.weight } }); await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"CREATE",entity:"MATURITY_DIMENSION",recordId:row.id,newValue:this.snapshot(row),result:"OK",origin:"WEB"}}); return row; });
@@ -432,7 +578,7 @@ export class MaturityRepository {
 
   async listCalibrations(){
     this.prisma.requireConnection();
-    const rows=await this.prisma.roleMaturity.findMany({where:{selfAssessmentId:{not:null}},orderBy:[{role:{name:"asc"}},{person:{names:"asc"}},{evaluatedAt:"desc"}],include:{level:{select:{code:true,name:true}},period:{select:{id:true,code:true,name:true,status:{select:{code:true,name:true}}}},selfAssessment:{select:{configurationVersion:true,submissionMode:true,assistanceReason:true,submittedBy:{select:{name:true,email:true}},modelVersion:{select:{id:true,version:true,assessmentModel:{select:{name:true}}}}}},person:{select:{id:true,dni:true,names:true}},role:{select:{id:true,sourceId:true,name:true}}}});
+    const rows=await this.prisma.roleMaturity.findMany({where:{selfAssessmentId:{not:null}},orderBy:[{role:{name:"asc"}},{person:{names:"asc"}},{evaluatedAt:"desc"}],include:{level:{select:{code:true,name:true}},period:{select:{id:true,code:true,name:true,status:{select:{code:true,name:true}}}},selfAssessment:{select:{configurationVersion:true,requiresLeaderReview:true,teamCase:{select:{reviewers:{select:{submittedAt:true}}}},leaderReview:{select:{submittedAt:true}},submissionMode:true,assistanceReason:true,submittedBy:{select:{name:true,email:true}},modelVersion:{select:{id:true,version:true,assessmentModel:{select:{name:true}}}}}},person:{select:{id:true,dni:true,names:true}},role:{select:{id:true,sourceId:true,name:true}}}});
     return this.calibrationRows(rows);
   }
 
@@ -450,16 +596,23 @@ export class MaturityRepository {
     const[activeTeams,periods,snapshots]=await Promise.all([
       this.prisma.team.findMany({where:{status:{code:"ACTIVO"},id:teamIds===null?undefined:{in:teamIds}},include:{program:true},orderBy:{sourceId:"asc"}}),
       this.prisma.period.findMany({where:{status:{code:{not:"CANCELADO"}}},include:{status:true},orderBy:{startDate:"desc"}}),
-      this.prisma.periodTeamEligibility.findMany({where:{teamId:teamIds===null?undefined:{in:teamIds}},include:{team:{include:{program:true}}}}),
+      this.prisma.periodTeamEligibility.findMany({select:{periodId:true,teamId:true,team:{select:{id:true,name:true,sourceId:true}}}}),
     ]);
-    const teamsById=new Map(activeTeams.map(team=>[team.id,team]));
-    for(const snapshot of snapshots)teamsById.set(snapshot.teamId,snapshot.team);
+    const teamsById=new Map<string, { id: string; name: string; sourceId: string }>(activeTeams.map(team=>[team.id,team]));
+    const allowedTeamIds=teamIds===null?null:new Set(teamIds);
     const activeTeamIds=activeTeams.map(team=>team.id);
     const snapshotIdsByPeriod=new Map<string,string[]>();
-    for(const snapshot of snapshots)snapshotIdsByPeriod.set(snapshot.periodId,[...(snapshotIdsByPeriod.get(snapshot.periodId)??[]),snapshot.teamId]);
+    for(const snapshot of snapshots){
+      const roster=snapshotIdsByPeriod.get(snapshot.periodId)??[];
+      if(allowedTeamIds===null||allowedTeamIds.has(snapshot.teamId)){
+        teamsById.set(snapshot.teamId,snapshot.team);
+        roster.push(snapshot.teamId);
+      }
+      snapshotIdsByPeriod.set(snapshot.periodId,roster);
+    }
     return{
       teams:[...teamsById.values()].sort((a,b)=>a.sourceId.localeCompare(b.sourceId,"es",{numeric:true})).map(x=>({id:x.id,label:`${x.sourceId} · ${x.name}`})),
-      periods:periods.map(x=>({id:x.id,label:x.name,status:x.status.code,teamIds:snapshotIdsByPeriod.get(x.id)??activeTeamIds})),
+      periods:periods.map(x=>({id:x.id,label:x.name,code:x.code,active:x.active,status:x.status.code,teamIds:snapshotIdsByPeriod.get(x.id)??activeTeamIds})),
     };
   }
 
@@ -478,34 +631,366 @@ export class MaturityRepository {
     return this.prisma.$transaction(async tx=>{const current=await tx.teamMaturity.findUnique({where:{teamId_periodId:{teamId:input.teamId,periodId:input.periodId}}});const row=await tx.teamMaturity.upsert({where:{teamId_periodId:{teamId:input.teamId,periodId:input.periodId}},create:{teamId:input.teamId,periodId:input.periodId,evaluatedAt:new Date(),score:input.score,levelId,comments:input.comments?.trim()||null},update:{evaluatedAt:new Date(),score:input.score,levelId,comments:input.comments?.trim()||null},include:{team:true,period:true,level:true}});await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:current?"UPDATE":"CREATE",entity:"TEAM_MATURITY",recordId:row.id,oldValue:current?this.snapshot(current):undefined,newValue:this.snapshot(row),result:"OK",origin:"WEB"}});return row});
   }
 
-  async maturityHistory(filters:{periodId?:string;teamId?:string},teamIds:string[]|null=null){
-    const teamId=teamIds===null?filters.teamId||undefined:{in:teamIds,...(filters.teamId?{equals:filters.teamId}:{})};
-    const[teams,results,eligibility]=await Promise.all([
-      this.listTeamMaturities(filters,teamIds),
-      this.prisma.roleMaturity.findMany({where:{periodId:filters.periodId||undefined},include:{period:true,level:true,person:true,role:true},orderBy:[{role:{name:"asc"}},{person:{names:"asc"}},{evaluatedAt:"desc"}]}),
-      this.prisma.periodRoleEligibility.findMany({where:{periodId:filters.periodId||undefined,teamId},include:{personRole:{include:{person:true,role:true,team:{include:{program:true}},status:true}},period:true},orderBy:[{personRole:{person:{names:"asc"}}},{personRole:{role:{name:"asc"}}},{personRole:{team:{sourceId:"asc"}}}]}),
+
+  async maturityPopulation(periodId: string, teamIds: string[] | null) {
+    const period = await this.prisma.period.findUnique({
+      where: { id: periodId },
+      select: {
+        assessmentModels: { where: { active: true }, select: { usesTeamReviewRules: true } },
+        eligibilitySnapshot: { select: {
+          personId: true, roleId: true,
+          personRole: { select: {
+            person: { select: { names: true, dni: true } },
+            role: { select: { name: true } },
+            team: { select: { id: true, sourceId: true } },
+          } },
+        } },
+        selfAssessments: { select: {
+          personId: true, roleId: true, submittedAt: true, requiresLeaderReview: true,
+          leaderReview: { select: { submittedAt: true, score: true } },
+        } },
+        maturityTeamCases: { select: {
+          personId: true, roleId: true, teams: true,
+          person: { select: { names: true, dni: true } },
+          role: { select: { name: true } },
+          selfAssessment: { select: { submittedAt: true } },
+          reviewers: { select: { submittedAt: true, score: true } },
+        } },
+      },
+    });
+    if (!period) throw new NotFoundException("No se encontró el período");
+    const key = (row: { personId: string; roleId: string }) => row.personId + ":" + row.roleId;
+    if (period.eligibilitySnapshot.length) {
+      const assignments = new Map<string, typeof period.eligibilitySnapshot>();
+      for (const row of period.eligibilitySnapshot) {
+        const entries = assignments.get(key(row)) ?? [];
+        entries.push(row);
+        assignments.set(key(row), entries);
+      }
+      const assessments = new Map(period.selfAssessments.map(item => [key(item), item]));
+      const teamCases = new Map(period.maturityTeamCases.map(item => [key(item), item]));
+      const cases = [...assignments.values()].flatMap(rows => {
+        const [row] = rows;
+        if (!row) return [];
+        const teams = teamsInScope(rows.map(item => item.personRole.team), teamIds);
+        if (teamIds !== null && !teams.length) return [];
+        const assessment = assessments.get(key(row));
+        const teamCase = teamCases.get(key(row));
+        return [{
+          personId: row.personId, person: row.personRole.person.names, personDni: row.personRole.person.dni,
+          roleId: row.roleId, role: row.personRole.role.name, ...resultTeams(teams),
+          selfSubmitted: Boolean(assessment?.submittedAt),
+          reviewersPending: teamCase?.reviewers.filter(review => !review.submittedAt || review.score === null).length
+            ?? Number(Boolean(assessment?.requiresLeaderReview && (!assessment.leaderReview?.submittedAt || assessment.leaderReview.score === null))),
+        }];
+      });
+      return { roster: "FROZEN", cases };
+    }
+    const allModelsFrozen = period.assessmentModels.length > 0 && period.assessmentModels.every(model => model.usesTeamReviewRules);
+    const roster = allModelsFrozen ? "FROZEN" : period.maturityTeamCases.length ? "PARTIAL" : "UNAVAILABLE";
+    const cases = period.maturityTeamCases.flatMap(item => {
+      const teams = teamsInScope(item.teams as unknown as PeriodTeam[], teamIds);
+      if (teamIds !== null && !teams.length) return [];
+      return [{
+        personId: item.personId, person: item.person.names, personDni: item.person.dni, roleId: item.roleId, role: item.role.name,
+        ...resultTeams(teams),
+        selfSubmitted: Boolean(item.selfAssessment?.submittedAt),
+        reviewersPending: item.reviewers.filter(review => !review.submittedAt || review.score === null).length,
+      }];
+    });
+    return { roster, cases };
+  }
+
+  async maturityHistory(filters: { periodId?: string; teamId?: string }, teamIds: string[] | null = null) {
+    const [teams, results, assignments, eligibility] = await Promise.all([
+      this.listTeamMaturities(filters, teamIds),
+      this.prisma.roleMaturity.findMany({
+        where: { periodId: filters.periodId || undefined },
+        include: {
+          period: true, level: true, person: true, role: true,
+          personRole: { select: { team: { select: { id: true, sourceId: true } } } },
+          selfAssessment: { select: {
+            submittedAt: true, requiresLeaderReview: true,
+            teamCase: { select: { teams: true, reviewers: { select: { submittedAt: true, score: true } } } },
+            leaderReview: { select: { submittedAt: true, score: true } },
+          } },
+        },
+        orderBy: [{ role: { name: "asc" } }, { person: { names: "asc" } }, { evaluatedAt: "desc" }],
+      }),
+      this.prisma.personRole.findMany({
+        where: { deletedAt: null, developmentPathMode: "STANDARD", teamId: teamIds === null ? undefined : { in: teamIds } },
+        select: { personId: true, roleId: true, startDate: true, endDate: true, team: { select: { id: true, sourceId: true } } },
+      }),
+      this.prisma.periodRoleEligibility.findMany({
+        where: { periodId: filters.periodId || undefined },
+        include: { personRole: { include: { person: true, role: true, team: { include: { program: true } }, status: true } } },
+      }),
     ]);
-    const assignments=await this.prisma.personRole.findMany({where:{deletedAt:null,developmentPathMode:"STANDARD",teamId,OR:results.map(result=>({personId:result.personId,roleId:result.roleId}))},include:{team:true}});
-    const roles=results.flatMap(result=>{const related=assignments.filter(item=>item.personId===result.personId&&item.roleId===result.roleId&&this.assignmentOverlapsPeriod(item,result.period));return related.length?[{id:result.id,person:result.person.names,personDni:result.person.dni,roleId:result.roleId,role:result.role.name,teamId:related[0].teamId,teamIds:related.map(item=>item.teamId),team:related.map(item=>item.team.sourceId).join(", "),period:result.period.name,periodId:result.periodId,score:Number(result.score),selfAssessmentScore:result.selfAssessmentScore===null?null:Number(result.selfAssessmentScore),calibratedScore:result.calibratedScore===null?null:Number(result.calibratedScore),calibratedAt:result.calibratedAt?.toISOString()??null,legacyRecord:result.legacyRecord,level:result.level.name,evaluatedAt:result.evaluatedAt.toISOString().slice(0,10)}]:[]});
-    return{
-      teams:teams.map(x=>({id:x.id,teamId:x.teamId,team:x.team.sourceId,program:x.team.name,period:x.period.name,periodId:x.periodId,score:Number(x.score),level:x.level.name,evaluatedAt:x.evaluatedAt.toISOString().slice(0,10),comments:x.comments})),
+    const assignmentMap = new Map<string, typeof assignments>();
+    for (const assignment of assignments) {
+      const key = assignment.personId + ":" + assignment.roleId;
+      const related = assignmentMap.get(key) ?? [];
+      related.push(assignment);
+      assignmentMap.set(key, related);
+    }
+    const eligibleTeams = new Map<string, PeriodTeam[]>();
+    for (const row of eligibility) {
+      const key = row.periodId + ":" + row.personId + ":" + row.roleId;
+      const related = eligibleTeams.get(key) ?? [];
+      related.push(row.personRole.team);
+      eligibleTeams.set(key, related);
+    }
+
+    const roles = results.flatMap(result => {
+      const assessment = result.selfAssessment;
+      const frozen = assessment?.teamCase;
+      const key = result.personId + ":" + result.roleId;
+      const periodTeams = eligibleTeams.get(result.periodId + ":" + key);
+      const assignmentTeams = (assignmentMap.get(key) ?? [])
+        .filter(item => this.assignmentOverlapsPeriod(item, result.period)).map(item => item.team);
+      const linkedTeams = frozen
+        ? frozen.teams as unknown as PeriodTeam[]
+        : periodTeams ?? (assignmentTeams.length ? assignmentTeams : [result.personRole.team]);
+      const scopedTeams = teamsInScope(linkedTeams, teamIds).filter(team => !filters.teamId || team.id === filters.teamId);
+      if (!scopedTeams.length && (teamIds !== null || filters.teamId)) return [];
+      const pending = frozen?.reviewers.filter(review => !review.submittedAt || review.score === null).length
+        ?? Number(Boolean(assessment?.requiresLeaderReview && (!assessment.leaderReview?.submittedAt || assessment.leaderReview.score === null)));
+      return [{
+        id: result.id, personId: result.personId, person: result.person.names, personDni: result.person.dni, roleId: result.roleId, role: result.role.name,
+        ...resultTeams(scopedTeams),
+        period: result.period.name, periodId: result.periodId, score: Number(result.score),
+        selfAssessmentScore: result.selfAssessmentScore === null ? null : Number(result.selfAssessmentScore),
+        selfSubmitted: Boolean(assessment?.submittedAt) || (!assessment && result.selfAssessmentScore !== null),
+        reviewersPending: pending,
+        calibratedScore: result.calibratedScore === null ? null : Number(result.calibratedScore),
+        calibratedAt: result.calibratedAt?.toISOString() ?? null, legacyRecord: result.legacyRecord,
+        level: result.level.name, evaluatedAt: result.evaluatedAt.toISOString().slice(0, 10),
+      }];
+    });
+    return {
+      teams: teams.map(row => ({
+        id: row.id, teamId: row.teamId, team: row.team.sourceId, program: row.team.name, period: row.period.name,
+        periodId: row.periodId, score: Number(row.score), level: row.level.name,
+        evaluatedAt: row.evaluatedAt.toISOString().slice(0, 10), comments: row.comments,
+      })),
       roles,
-      eligibility:eligibility.map(item=>({periodId:item.periodId,id:item.personRole.id,person:item.personRole.person,role:{id:item.personRole.role.id,name:item.personRole.role.name},team:{id:item.personRole.team.id,sourceId:item.personRole.team.sourceId,program:{name:item.personRole.team.program?.name??item.personRole.team.name}},status:item.personRole.status})),
+      eligibility: eligibility.filter(item => (teamIds === null || teamIds.includes(item.teamId)) && (!filters.teamId || filters.teamId === item.teamId))
+        .map(({ periodId, personRole: assignment }) => ({
+          periodId, id: assignment.id, person: assignment.person, status: assignment.status,
+          role: { id: assignment.role.id, name: assignment.role.name },
+          team: { id: assignment.team.id, sourceId: assignment.team.sourceId,
+            program: { name: assignment.team.program?.name ?? assignment.team.name } },
+        })),
     };
   }
 
+
+  async assessmentPerson(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { person: { select: { id: true, status: { select: { code: true } } } } },
+    });
+    if (!user?.person || user.person.status.code !== "ACTIVO") {
+      throw new ForbiddenException("Tu cuenta debe estar vinculada a una persona activa del Directorio");
+    }
+    return user.person.id;
+  }
+
+  async leaderOptions(search: string | undefined) {
+    const term = search?.trim().slice(0, 120);
+    return this.prisma.user.findMany({
+      where: {
+        status: { code: "ACTIVO" },
+        person: { status: { code: "ACTIVO" } },
+        OR: term ? [
+          { person: { names: { contains: term, mode: "insensitive" } } },
+          { email: { contains: term, mode: "insensitive" } },
+        ] : undefined,
+      },
+      select: { id: true, email: true, person: { select: { id: true, names: true } } },
+      orderBy: [{ person: { names: "asc" } }, { id: "asc" }],
+      take: 30,
+    });
+  }
+
+  async assignLeader(maturityId: string, leaderId: string, administratorId: string) {
+    return this.prisma.$transaction(async tx => {
+      const maturity = await tx.roleMaturity.findUnique({
+        where: { id: maturityId },
+        select: {
+          period: { select: { status: { select: { code: true } } } },
+          calibratedAt: true,
+          selfAssessment: { select: { id: true, personId: true, requiresLeaderReview: true, submittedAt: true, leaderReview: true } },
+        },
+      });
+      const assessment = maturity?.selfAssessment;
+      if (!maturity || !assessment) throw new NotFoundException("No se encontró la autoevaluación");
+      if (!assessment.submittedAt || !assessment.requiresLeaderReview || maturity.calibratedAt || maturity.period.status.code !== "AUTOEVALUACION") {
+        throw new ConflictException("Este caso no admite la asignación de un líder");
+      }
+      const previous = assessment.leaderReview;
+      if (previous?.submittedAt) throw new ConflictException("El líder ya envió su evaluación");
+      const leader = await tx.user.findFirst({
+        where: { id: leaderId, status: { code: "ACTIVO" }, person: { id: { not: assessment.personId }, status: { code: "ACTIVO" } } },
+        select: { id: true },
+      });
+      if (!leader) throw new BadRequestException("Selecciona una cuenta activa vinculada a otra persona");
+      if (previous?.leaderId === leaderId) return { assessmentId: assessment.id };
+      const row = await tx.maturityLeaderReview.upsert({
+        where: { assessmentId: assessment.id },
+        create: { assessmentId: assessment.id, leaderId },
+        update: { leaderId, assignedAt: new Date() },
+      });
+      await tx.audit.create({ data: {
+        userId: administratorId, occurredAt: new Date(), action: "ASSIGN_LEADER", entity: "MATURITY_LEADER_REVIEW",
+        recordId: assessment.id, oldValue: previous ? { leaderId: previous.leaderId } : undefined,
+        newValue: { leaderId: row.leaderId }, result: "OK", origin: "WEB",
+      } });
+      return { assessmentId: row.assessmentId };
+    }, { isolationLevel: "Serializable" });
+  }
+
+  async leaderAssessments(leaderId: string) {
+    const [rows, automatic] = await Promise.all([this.prisma.maturityLeaderReview.findMany({
+      where: { leaderId },
+      select: { assessmentId: true, submittedAt: true, assessment: { select: {
+        person: { select: { names: true } }, role: { select: { name: true } },
+        personRole: { select: { team: { select: { sourceId: true, name: true } } } },
+        period: { select: { name: true, active: true, status: { select: { code: true } } } },
+      } } },
+      orderBy: [{ submittedAt: { sort: "asc", nulls: "first" } }, { assignedAt: "desc" }],
+    }), this.prisma.maturityTeamReview.findMany({
+      where: { reviewerId: leaderId, OR: [
+        { submittedAt: { not: null } },
+        { case: { period: { active: true, status: { code: "AUTOEVALUACION" } } } },
+        { case: { period: { status: { code: { in: ["CERRADO", "CANCELADO"] } } }, selfAssessment: { is: { submittedAt: { not: null } } } } },
+      ] },
+      include: { case: { select: {
+        person: { select: { names: true } }, role: { select: { name: true } },
+        period: { select: { name: true, active: true, status: { select: { code: true } } } },
+      } } },
+      orderBy: [{ submittedAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
+    })]);
+    const legacy = rows.map(({ assessmentId, submittedAt, assessment }) => ({
+      assessmentId, submittedAt, person: assessment.person.names, role: assessment.role.name,
+      team: `${assessment.personRole.team.sourceId} · ${assessment.personRole.team.name}`,
+      period: assessment.period.name, canSubmit: !submittedAt && acceptsEvaluations(assessment.period),
+    }));
+    return [...automatic.map(row => ({
+      assessmentId: row.id, submittedAt: row.submittedAt, person: row.case.person.names, role: row.case.role.name,
+      team: (row.teams as unknown as ReviewerTeam[]).map(team => `${team.team} (${team.role})`).join(", "),
+      period: row.case.period.name, canSubmit: !row.submittedAt && acceptsEvaluations(row.case.period),
+    })), ...legacy];
+  }
+
+  private async leaderAssessmentModel(assessmentId: string, leaderId: string) {
+    const automatic = await this.prisma.maturityTeamReview.findUnique({
+      where: { id: assessmentId, reviewerId: leaderId }, include: { case: { select: {
+        periodId: true, roleId: true, person: { select: { names: true } }, role: { select: { name: true } },
+        period: { select: { name: true, active: true, status: { select: { code: true } } } },
+        selfAssessment: { select: { modelVersionId: true } },
+      } } },
+    });
+    const legacy = automatic ? null : await this.prisma.maturityLeaderReview.findUnique({
+      where: { assessmentId, leaderId }, include: { assessment: { select: {
+        periodId: true, roleId: true, modelVersionId: true, submittedAt: true,
+        person: { select: { names: true } }, role: { select: { name: true } },
+        period: { select: { name: true, active: true, status: { select: { code: true } } } },
+      } } },
+    });
+    const review = automatic ?? legacy;
+    const subject = automatic?.case ?? legacy?.assessment;
+    if (!review || !subject || (!automatic && !legacy?.assessment.submittedAt)) {
+      throw new NotFoundException("No se encontró una evaluación asignada a tu cuenta");
+    }
+    const model = await this.versionedModel(subject.periodId, subject.roleId);
+    const recordedModel = automatic?.case.selfAssessment?.modelVersionId ?? legacy?.assessment.modelVersionId;
+    if (!model || model.modelVersion.status === "DRAFT" || (automatic && !model.usesTeamReviewRules) ||
+        ((recordedModel || legacy) && model.modelVersionId !== recordedModel)) {
+      throw new ConflictException("No se encontró la versión del modelo asignada para este período y rol");
+    }
+    return { review, subject, model, automatic: Boolean(automatic), teams: automatic ? automatic.teams as unknown as ReviewerTeam[] : [] };
+  }
+
+  async leaderAssessmentForm(assessmentId: string, leaderId: string) {
+    const { review, subject, model, teams } = await this.leaderAssessmentModel(assessmentId, leaderId);
+    return {
+      person: subject.person.names, role: subject.role.name, period: subject.period.name,
+      canSubmit: !review.submittedAt && acceptsEvaluations(subject.period),
+      submittedAt: review.submittedAt, answers: review.answers, score: review.score, teams,
+      dimensions: model.modelVersion.sections.flatMap(section => section.dimensions.map(dimension => ({
+        id: dimension.id, name: dimension.name, section: section.name,
+        behaviors: dimension.items.map(item => ({
+          id: item.behaviorId, statement: item.statement, helpText: item.helpText,
+          options: (item.responseScale ?? section.responseScale).options.map(option => ({ id: option.id, label: option.label, value: Number(option.numericValue) })),
+        })),
+      }))),
+    };
+  }
+
+  async submitLeaderAssessment(assessmentId: string, leaderId: string, answers: SubmitSelfAssessment["answers"]) {
+    const { review, subject, model, automatic } = await this.leaderAssessmentModel(assessmentId, leaderId);
+    if (review.submittedAt || !acceptsEvaluations(subject.period)) {
+      throw new ConflictException("La evaluación del líder ya fue enviada o el período no admite cambios");
+    }
+    const { resultScore } = this.evaluateVersionedAssessment(model, answers);
+    const submittedAt = new Date();
+    return this.prisma.$transaction(async tx => {
+      const data = { score: resultScore, answers, submittedAt };
+      const saved = automatic ? await tx.maturityTeamReview.updateMany({
+        where: { id: assessmentId, reviewerId: leaderId, submittedAt: null, case: { period: { active: true, status: { code: "AUTOEVALUACION" } } } }, data,
+      }) : await tx.maturityLeaderReview.updateMany({
+        where: { assessmentId, leaderId, submittedAt: null, assessment: { period: { active: true, status: { code: "AUTOEVALUACION" } } } },
+        data,
+      });
+      if (!saved.count) throw new ConflictException("Cambió el estado de la evaluación. Vuelve a cargarla");
+      await tx.audit.create({ data: {
+        userId: leaderId, occurredAt: submittedAt, action: "SUBMIT_LEADER_ASSESSMENT", entity: automatic ? "MATURITY_TEAM_REVIEW" : "MATURITY_LEADER_REVIEW",
+        recordId: assessmentId, newValue: { score: resultScore, modelVersionId: model.modelVersionId }, result: "OK", origin: "WEB",
+      } });
+      return { assessmentId, score: resultScore, level: this.scoring.levelFor(resultScore), submittedAt };
+    });
+  }
+
   async getCalibration(id: string) {
-    const maturity = await this.prisma.roleMaturity.findUnique({ where: { id }, include: { level: true, period: {include:{status:true}}, person:true,role:true,selfAssessment: { include: { submittedBy:{select:{name:true,email:true}},modelVersion:{include:{assessmentModel:{select:{name:true}}}},responses: { orderBy: [{ dimensionCode: "asc" }, { behaviorId: "asc" }] }, resultDetails: { orderBy: [{ scopeType: "asc" }, { scopeCode: "asc" }] } } } } });
+    const maturity = await this.prisma.roleMaturity.findUnique({ where: { id }, include: { level: true, period: {include:{status:true}}, person:true,role:true,selfAssessment: { include: { teamCase:{include:{reviewers:{orderBy:{reviewerName:"asc"}}}}, leaderReview: { include: { leader: { select: { name: true, email: true } } } }, submittedBy:{select:{name:true,email:true}},modelVersion:{include:{assessmentModel:{select:{name:true}}}},responses: { orderBy: [{ dimensionCode: "asc" }, { behaviorId: "asc" }] }, resultDetails: { orderBy: [{ scopeType: "asc" }, { scopeCode: "asc" }] } } } } });
     if (!maturity) throw new NotFoundException("No se encontró la calibración");
     const eligibilityWhere=await this.assignmentEligibilityWhere(maturity.period);
     const [people,relatedAssignments] = await Promise.all([
       this.prisma.person.findMany({ select: { id: true, names: true }, orderBy: { names: "asc" } }),
       this.prisma.personRole.findMany({where:{deletedAt:null,personId:maturity.personId,roleId:maturity.roleId,...eligibilityWhere},include:{team:true},orderBy:{team:{sourceId:"asc"}}}),
     ]);
-    const officialTeamMaturities=await this.prisma.teamMaturity.findMany({ where: { teamId: {in:relatedAssignments.map(item=>item.teamId)}, periodId: maturity.periodId, level: { code: "OFICIAL" } }, select: { id: true,teamId:true } });
+    const frozenTeams = maturity.selfAssessment?.teamCase?.teams as Array<{ id: string; sourceId: string; name: string }> | undefined;
+    const teams = frozenTeams ?? relatedAssignments.map(item => item.team);
+    const officialTeamMaturities=await this.prisma.teamMaturity.findMany({ where: { teamId: {in:teams.map(item=>item.id)}, periodId: maturity.periodId, level: { code: "OFICIAL" } }, select: { id: true,teamId:true } });
     const modelVersion=maturity.selfAssessment?.modelVersion;
-    const integrityReason=!maturity.selfAssessment?"No existe una autoevaluación asociada":!modelVersion?"No se puede identificar la versión del modelo utilizada":maturity.period.status.code!=="CALIBRACION"?"El período no se encuentra en etapa de calibración":null;
-    return { id: maturity.id, personId:maturity.person.id,person: maturity.person.names, role: maturity.role.name, team: relatedAssignments.map(item=>item.team.sourceId).join(", ")||"Sin equipo en la ventana",teams:relatedAssignments.map(item=>({id:item.teamId,label:`${item.team.sourceId} · ${item.team.name}`})), period: maturity.period.name,periodStatus:maturity.period.status.code,submission:maturity.selfAssessment?{mode:maturity.selfAssessment.submissionMode,reason:maturity.selfAssessment.assistanceReason,submittedBy:maturity.selfAssessment.submittedBy?.name??maturity.selfAssessment.submittedBy?.email??null}:null,model:modelVersion?{id:modelVersion.id,name:modelVersion.assessmentModel.name,version:modelVersion.version}:null,integrity:{canCalibrate:integrityReason===null,reason:integrityReason}, originalScore: Number(maturity.selfAssessmentScore ?? maturity.score), calibratedScore:maturity.calibratedScore===null?null:Number(maturity.calibratedScore),calibratedAt:maturity.calibratedAt,calibrationComments:maturity.calibrationComments, level: maturity.level.code, responses: maturity.selfAssessment?.responses.map((r) => ({ behaviorId: r.behaviorId, statement: r.behaviorStatement, score: Number(r.score), comments: r.comments, dimensionCode: r.dimensionCode, dimensionName: r.dimensionName })) ?? [], resultDetails:maturity.selfAssessment?.resultDetails.map(detail=>({scopeType:detail.scopeType,scopeCode:detail.scopeCode,scopeName:detail.scopeName,score:detail.score===null?null:Number(detail.score),positiveCount:detail.positiveCount,responseCount:detail.responseCount,completionPercentage:detail.completionPercentage===null?null:Number(detail.completionPercentage),weight:Number(detail.weight)}))??[], people:people.filter(person=>person.id!==maturity.person.id), officialTeamMaturities };
+    const leaderReview = maturity.selfAssessment?.leaderReview;
+    const requiresLeaderReview = maturity.selfAssessment?.requiresLeaderReview ?? false;
+    const teamCase = maturity.selfAssessment?.teamCase;
+    const automaticReview = Boolean(teamCase);
+    const reviewers = teamCase?.reviewers ?? [];
+    const externalReviews = reviewers.map(row => ({ id: row.id, name: row.reviewerName, teams: row.teams, submittedAt: row.submittedAt, score: row.score===null?null:Number(row.score), answers: row.answers }));
+    const externalReviewAverage = averageOfSubmittedReviews(reviewers);
+    const awaitingLeader = automaticReview ? externalReviewAverage === null : requiresLeaderReview && (!leaderReview?.submittedAt || leaderReview.score === null);
+    const integrityReason=!maturity.selfAssessment?"No existe una autoevaluación asociada":!modelVersion?"No se puede identificar la versión del modelo utilizada":awaitingLeader?automaticReview?"Faltan evaluaciones externas":"Falta la evaluación del líder":maturity.period.status.code!=="CALIBRACION"?"El período no se encuentra en etapa de calibración":null;
+    return { id: maturity.id, personId:maturity.person.id,person: maturity.person.names, role: maturity.role.name, team: teams.map(item=>item.sourceId).join(", ")||"Sin equipo activo",teams:teams.map(item=>({id:item.id,label:`${item.sourceId} · ${item.name}`})), period: maturity.period.name,periodStatus:maturity.period.status.code,submission:maturity.selfAssessment?{mode:maturity.selfAssessment.submissionMode,reason:maturity.selfAssessment.assistanceReason,submittedBy:maturity.selfAssessment.submittedBy?.name??maturity.selfAssessment.submittedBy?.email??null}:null,model:modelVersion?{id:modelVersion.id,name:modelVersion.assessmentModel.name,version:modelVersion.version}:null,integrity:{canCalibrate:integrityReason===null,reason:integrityReason}, originalScore: Number(maturity.selfAssessmentScore ?? maturity.score), requiresLeaderReview, automaticReview, externalReviews, externalReviewAverage, leaderReview:leaderReview ? { leaderId:leaderReview.leaderId, leaderName:leaderReview.leader.name??leaderReview.leader.email, submittedAt:leaderReview.submittedAt, score:leaderReview.score===null?null:Number(leaderReview.score), answers:leaderReview.answers } : null, calibrationStrengths:maturity.calibrationStrengths, calibrationOpportunities:maturity.calibrationOpportunities, calibratedScore:maturity.calibratedScore===null?null:Number(maturity.calibratedScore),calibratedAt:maturity.calibratedAt,calibrationComments:maturity.calibrationComments, level: maturity.level.code, responses: maturity.selfAssessment?.responses.map((r) => ({ behaviorId: r.behaviorId, statement: r.behaviorStatement, score: Number(r.score), comments: r.comments, dimensionCode: r.dimensionCode, dimensionName: r.dimensionName })) ?? [], resultDetails:maturity.selfAssessment?.resultDetails.map(detail=>({scopeType:detail.scopeType,scopeCode:detail.scopeCode,scopeName:detail.scopeName,score:detail.score===null?null:Number(detail.score),positiveCount:detail.positiveCount,responseCount:detail.responseCount,completionPercentage:detail.completionPercentage===null?null:Number(detail.completionPercentage),weight:Number(detail.weight)}))??[], people:people.filter(person=>person.id!==maturity.person.id), officialTeamMaturities };
+  }
+
+  private async assessmentAssignments(period: { id: string; startDate: Date; endDate: Date }, teamIds: string[] | null, personId: string | null, allowAnyPerson: boolean) {
+    const [links, eligibility] = await Promise.all([
+      this.prisma.periodAssessmentModel.findMany({ where: { periodId: period.id, active: true }, select: { roleId: true } }),
+      this.assignmentEligibilityWhere(period),
+    ]);
+    return this.prisma.personRole.findMany({
+      where: {
+        ...eligibility, deletedAt: null, personId: personId ?? undefined,
+        person: personId === null && !allowAnyPerson ? { dni: { startsWith: "DEMO" } } : undefined,
+        teamId: teamIds === null ? undefined : { in: teamIds },
+        roleId: links.length ? { in: links.map(link => link.roleId) } : undefined,
+      },
+      include: { person: true, role: true, team: true },
+      orderBy: [{ person: { names: "asc" } }, { role: { name: "asc" } }, { team: { sourceId: "asc" } }],
+    });
   }
 
   async getSelfAssessmentForm(personRoleId?: string,teamIds:string[]|null=null,personId:string|null=null,allowAnyPerson=false) {
@@ -516,13 +1001,13 @@ export class MaturityRepository {
       include: { status: true },
     }) ?? await this.prisma.period.findFirst({ orderBy: { startDate: "desc" }, include: { status: true } });
     if (!period) throw new NotFoundException("No existe un período de madurez configurado");
-    const eligibilityWhere=await this.assignmentEligibilityWhere(period);
-    const assignments=await this.prisma.personRole.findMany({where:{deletedAt:null,personId:personId??undefined,person:personId===null&&!allowAnyPerson?{dni:{startsWith:"DEMO"}}:undefined,teamId:teamIds===null?undefined:{in:teamIds},...eligibilityWhere},include:{person:true,role:true,team:true},orderBy:[{team:{sourceId:"asc"}},{role:{name:"asc"}}]});
-    const roleAssignments=[...new Map(assignments.map(item=>[item.roleId,item])).values()];
+    const assignments = await this.assessmentAssignments(period, teamIds, personId, allowAnyPerson);
     const requestedAssignment=personRoleId?assignments.find(item=>item.id===personRoleId):undefined;
-    if(personRoleId&&!requestedAssignment)throw new NotFoundException("La asignación seleccionada no tuvo vigencia dentro de la ventana del período");
-    const assignment=requestedAssignment?roleAssignments.find(item=>item.roleId===requestedAssignment.roleId):roleAssignments[0];
-    if (!assignment) throw new NotFoundException("No se encontró una asignación elegible dentro de la ventana del período");
+    if(personRoleId&&!requestedAssignment)throw new NotFoundException("La asignación solicitada no está disponible");
+    const personAssignments=assignments.filter(item=>item.personId===(requestedAssignment??assignments[0])?.personId);
+    const roleAssignments=[...new Map(personAssignments.map(item=>[item.roleId,item])).values()];
+    const assignment=requestedAssignment??roleAssignments[0];
+    if (!assignment) throw new NotFoundException("No se encontró una asignación para autoevaluar");
     const submitted=await this.prisma.roleSelfAssessment.findMany({where:{periodId:period.id,personId:assignment.personId},select:{roleId:true,submittedAt:true,status:{select:{code:true,name:true}}}});
     const submittedByRole=new Map(submitted.map(item=>[item.roleId,item]));
     const configured=await this.versionedModel(period.id,assignment.roleId);
@@ -535,7 +1020,7 @@ export class MaturityRepository {
           options:scale.options.map(option=>({id:option.id,code:option.code,label:option.label,value:Number(option.numericValue)})),
         }})
       })));
-      return { personRoleId: assignment.id, person: assignment.person.names, role: assignment.role.name, team: assignments.filter(item=>item.roleId===assignment.roleId).map(item=>item.team.sourceId).join(", "), period: { id: period.id, code: period.code, name: period.name, status: period.status.code, configurationVersion: configured.modelVersion.version }, modelVersion:{id:configured.modelVersion.id,version:configured.modelVersion.version}, canSubmit: period.status.code === "AUTOEVALUACION"&&!submittedByRole.has(assignment.roleId), dimensions,availableRoles:roleAssignments.map(item=>({personRoleId:item.id,role:item.role.name,team:assignments.filter(candidate=>candidate.roleId===item.roleId).map(candidate=>candidate.team.sourceId).join(", "),status:submittedByRole.get(item.roleId)?.status.name??"Pendiente",submitted:Boolean(submittedByRole.has(item.roleId))})),progress:{completed:submittedByRole.size,total:roleAssignments.length} };
+      return { personRoleId: assignment.id, person: assignment.person.names, role: assignment.role.name, team: personAssignments.filter(item=>item.roleId===assignment.roleId).map(item=>item.team.sourceId).join(", "), period: { id: period.id, code: period.code, name: period.name, active: period.active, status: period.status.code, configurationVersion: configured.modelVersion.version }, modelVersion:{id:configured.modelVersion.id,version:configured.modelVersion.version}, canSubmit: acceptsEvaluations(period)&&!submittedByRole.has(assignment.roleId), dimensions,availableRoles:roleAssignments.map(item=>({personRoleId:item.id,role:item.role.name,team:personAssignments.filter(candidate=>candidate.roleId===item.roleId).map(candidate=>candidate.team.sourceId).join(", "),status:submittedByRole.get(item.roleId)?.status.name??"Pendiente",submitted:Boolean(submittedByRole.has(item.roleId))})),progress:{completed:submittedByRole.size,total:roleAssignments.length} };
     }
     const behaviors = await this.prisma.observableBehavior.findMany({
       where: { active: true, dimension: { active: true }, roles: { some: { roleId: assignment.roleId, active: true } } },
@@ -543,14 +1028,13 @@ export class MaturityRepository {
     });
     const grouped = new Map<string, { id: string; code: string; name: string; description: string | null; behaviors: { id: string; statement: string; helpText: string | null; options: { id: null; code: string; label: string; value: number }[] }[] }>();
     for (const item of behaviors) { const dimension = grouped.get(item.dimensionId) ?? { id: item.dimension.id, code: item.dimension.code, name: item.dimension.name, description: item.dimension.description, behaviors: [] }; dimension.behaviors.push({ id: item.id, statement: item.statement, helpText: item.helpText,options:[{id:null,code:"NOT_DEMONSTRATED",label:"No demostrado",value:0},{id:null,code:"WITH_SUPPORT",label:"Con apoyo",value:1},{id:null,code:"AUTONOMOUS",label:"Autónomo",value:2}] }); grouped.set(item.dimensionId, dimension); }
-    return { personRoleId: assignment.id, person: assignment.person.names, role: assignment.role.name, team: assignments.filter(item=>item.roleId===assignment.roleId).map(item=>item.team.sourceId).join(", "), period: { id: period.id, code: period.code, name: period.name, status: period.status.code, configurationVersion: period.configurationVersion }, canSubmit: period.status.code === "AUTOEVALUACION"&&!submittedByRole.has(assignment.roleId), dimensions: [...grouped.values()],availableRoles:roleAssignments.map(item=>({personRoleId:item.id,role:item.role.name,team:assignments.filter(candidate=>candidate.roleId===item.roleId).map(candidate=>candidate.team.sourceId).join(", "),status:submittedByRole.get(item.roleId)?.status.name??"Pendiente",submitted:Boolean(submittedByRole.has(item.roleId))})),progress:{completed:submittedByRole.size,total:roleAssignments.length} };
+    return { personRoleId: assignment.id, person: assignment.person.names, role: assignment.role.name, team: personAssignments.filter(item=>item.roleId===assignment.roleId).map(item=>item.team.sourceId).join(", "), period: { id: period.id, code: period.code, name: period.name, active: period.active, status: period.status.code, configurationVersion: period.configurationVersion }, canSubmit: acceptsEvaluations(period)&&!submittedByRole.has(assignment.roleId), dimensions: [...grouped.values()],availableRoles:roleAssignments.map(item=>({personRoleId:item.id,role:item.role.name,team:personAssignments.filter(candidate=>candidate.roleId===item.roleId).map(candidate=>candidate.team.sourceId).join(", "),status:submittedByRole.get(item.roleId)?.status.name??"Pendiente",submitted:Boolean(submittedByRole.has(item.roleId))})),progress:{completed:submittedByRole.size,total:roleAssignments.length} };
   }
 
   async assistedAssessmentOptions(teamIds:string[]|null){
     const period=await this.prisma.period.findFirst({where:{active:true,status:{code:"AUTOEVALUACION"}},orderBy:{startDate:"desc"},include:{status:true}});
     if(!period)return{period:null,items:[]};
-    const eligibilityWhere=await this.assignmentEligibilityWhere(period);
-    const[assignments,submitted]=await Promise.all([this.prisma.personRole.findMany({where:{deletedAt:null,teamId:teamIds===null?undefined:{in:teamIds},...eligibilityWhere},include:{person:true,role:true,team:true},orderBy:[{person:{names:"asc"}},{role:{name:"asc"}},{team:{sourceId:"asc"}}]}),this.prisma.roleSelfAssessment.findMany({where:{periodId:period.id},select:{personId:true,roleId:true}})]);
+    const[assignments,submitted]=await Promise.all([this.assessmentAssignments(period,teamIds,null,true),this.prisma.roleSelfAssessment.findMany({where:{periodId:period.id},select:{personId:true,roleId:true}})]);
     const submittedKeys=new Set(submitted.map(item=>`${item.personId}|${item.roleId}`)),groups=new Map<string,typeof assignments>();for(const item of assignments){const key=`${item.personId}|${item.roleId}`;groups.set(key,[...(groups.get(key)??[]),item])}
     return{period:{id:period.id,name:period.name,status:period.status.code},items:[...groups.entries()].map(([key,items])=>({personRoleId:items[0].id,personId:items[0].personId,person:items[0].person.names,dni:items[0].person.dni,roleId:items[0].roleId,role:items[0].role.name,teams:items.map(item=>item.team.sourceId),submitted:submittedKeys.has(key)}))};
   }
@@ -564,7 +1048,7 @@ export class MaturityRepository {
       }),
       this.prisma.personRole.findUnique({
         where: { id: input.personRoleId },
-        select: { id: true, personId: true, roleId: true, startDate:true,endDate:true,developmentPathMode: true },
+        select: { id: true, personId: true, roleId: true, startDate: true, endDate: true, developmentPathMode: true, deletedAt: true, status: { select: { code: true } } },
       }),
     ]);
     if (!period || !personRole) throw new NotFoundException("No se encontró el período o la asignación del rol");
@@ -574,26 +1058,24 @@ export class MaturityRepository {
     const snapshotCount=await this.prisma.periodRoleEligibility.count({where:{periodId:period.id}});
     const snapshotted=snapshotCount?await this.prisma.periodRoleEligibility.findUnique({where:{periodId_personRoleId:{periodId:period.id,personRoleId:personRole.id}},select:{id:true}}):null;
     if((snapshotCount&&!snapshotted)||(!snapshotCount&&!this.assignmentOverlapsPeriod(personRole,period)))throw new BadRequestException("La asignación no pertenece a la población congelada del período");
-    if (period.status.code !== "AUTOEVALUACION") throw new BadRequestException("El período no admite autoevaluaciones");
+    if (!acceptsEvaluations(period)) throw new BadRequestException("El período no admite autoevaluaciones");
     const configured=await this.versionedModel(period.id,personRole.roleId);
+    const teamCase = configured?.usesTeamReviewRules ? await this.prisma.maturityTeamCase.findUnique({
+      where: { periodId_personId_roleId: { periodId: period.id, personId: personRole.personId, roleId: personRole.roleId } },
+      select: { id: true, assignmentIds: true },
+    }) : null;
+    if(configured?.usesTeamReviewRules && !teamCase?.assignmentIds.includes(input.personRoleId)) throw new BadRequestException("La asignación no pertenece a la lista aprobada del período");
+    if (personRole.deletedAt) throw new BadRequestException("La asignación fue eliminada");
     const expectedVersion=configured?.active&&configured.modelVersion.status!=="DRAFT"?configured.modelVersion.version:period.configurationVersion;
     if (expectedVersion !== input.configurationVersion) throw new BadRequestException("La versión del formulario no corresponde al período y rol");
     if(await this.prisma.roleSelfAssessment.findFirst({where:{periodId:input.periodId,personId:personRole.personId,roleId:personRole.roleId,modelVersionId:configured?.modelVersion.id??null},select:{id:true}}))throw new BadRequestException("La autoevaluación de esta persona, rol y modelo ya fue enviada para el período");
+    if (!configured && await this.prisma.periodAssessmentModel.count({where:{periodId:period.id,active:true}})) throw new BadRequestException("El rol no tiene un modelo configurado para el período");
     const existingMaturity=await this.prisma.roleMaturity.findFirst({where:{periodId:input.periodId,personId:personRole.personId,roleId:personRole.roleId,modelVersionId:configured?.modelVersion.id??null},select:{id:true}});
 
     if(configured?.active&&configured.modelVersion.status!=="DRAFT"){
-      const items=configured.modelVersion.sections.flatMap(section=>section.dimensions.flatMap(dimension=>dimension.items.map(item=>({section,dimension,item,scale:item.responseScale??section.responseScale}))));
-      const answers=new Map(input.answers.map(answer=>[answer.behaviorId,answer]));
-      if(items.length===0||items.some(entry=>!answers.has(entry.item.behaviorId))||answers.size!==items.length)throw new BadRequestException("Se deben responder todos y únicamente los comportamientos aplicables al rol");
-      const selectedOptions=new Map<string,{id:string;value:number;positive:boolean}>();
-      for(const entry of items){const answer=answers.get(entry.item.behaviorId)!;const option=entry.scale.options.find(candidate=>Number(candidate.numericValue)===answer.score);if(!option)throw new BadRequestException(`La respuesta no pertenece a la escala configurada: ${entry.item.statement}`);selectedOptions.set(entry.item.id,{id:option.id,value:Number(option.numericValue),positive:option.isPositive});}
-      const details:{scopeType:"SECTION"|"DIMENSION"|"LEVEL"|"TOTAL";scopeCode:string;scopeName:string;score:number|null;positiveCount:number|null;responseCount:number;completionPercentage:number|null;weight:number}[]=[];
-      let weightedTotal=0,totalSectionWeight=0;
-      for(const section of configured.modelVersion.sections){let weightedSection=0,totalDimensionWeight=0;for(const dimension of section.dimensions){let sum=0,totalWeight=0;for(const item of dimension.items){const selected=selectedOptions.get(item.id)!;sum+=selected.value*Number(item.weight);totalWeight+=Number(item.weight)}const dimensionScore=Math.round(sum/totalWeight*10000)/10000;weightedSection+=dimensionScore*Number(dimension.weight);totalDimensionWeight+=Number(dimension.weight);details.push({scopeType:"DIMENSION",scopeCode:`${section.code}:${dimension.code}`,scopeName:dimension.name,score:dimensionScore,positiveCount:null,responseCount:dimension.items.length,completionPercentage:null,weight:Number(dimension.weight)})}const sectionScore=Math.round(weightedSection/totalDimensionWeight*10000)/10000;weightedTotal+=sectionScore*Number(section.weight);totalSectionWeight+=Number(section.weight);details.push({scopeType:"SECTION",scopeCode:section.code,scopeName:section.name,score:sectionScore,positiveCount:null,responseCount:section.dimensions.reduce((total,dimension)=>total+dimension.items.length,0),completionPercentage:null,weight:Number(section.weight)})}
-      const levelGroups=new Map<string,{name:string;positive:number;total:number}>();for(const entry of items){if(!entry.item.maturityLevel)continue;const current=levelGroups.get(entry.item.maturityLevel.code)??{name:entry.item.maturityLevel.name,positive:0,total:0};current.total++;if(selectedOptions.get(entry.item.id)!.positive)current.positive++;levelGroups.set(entry.item.maturityLevel.code,current)}for(const [code,value] of levelGroups)details.push({scopeType:"LEVEL",scopeCode:code,scopeName:value.name,score:null,positiveCount:value.positive,responseCount:value.total,completionPercentage:Math.round(value.positive/value.total*10000)/10000,weight:1});
-      const resultScore=Math.round(weightedTotal/totalSectionWeight*10000)/10000;details.push({scopeType:"TOTAL",scopeCode:"GLOBAL",scopeName:"Puntaje global",score:resultScore,positiveCount:null,responseCount:items.length,completionPercentage:null,weight:1});
+      const { items, answers, selectedOptions, details, resultScore } = this.evaluateVersionedAssessment(configured, input.answers);
       const [submittedStatusId,levelId]=await Promise.all([this.catalogValueId("ESTADO_AUTOEVALUACION","ENVIADA"),this.catalogValueId("NIVEL_MADUREZ",this.scoring.levelFor(resultScore))]);
-      return this.prisma.$transaction(async transaction=>{const assessment=await transaction.roleSelfAssessment.create({data:{personId:personRole.personId,roleId:personRole.roleId,personRoleId:input.personRoleId,periodId:input.periodId,statusId:submittedStatusId,modelVersionId:configured.modelVersion.id,configurationVersion:configured.modelVersion.version,calculatedScore:resultScore,submittedAt:new Date(),...submissionData,responses:{create:items.map(entry=>({behaviorId:entry.item.behaviorId,itemVersionId:entry.item.id,responseOptionId:selectedOptions.get(entry.item.id)!.id,score:answers.get(entry.item.behaviorId)!.score,comments:answers.get(entry.item.behaviorId)!.comments,behaviorStatement:entry.item.statement,behaviorWeight:entry.item.weight,dimensionCode:entry.dimension.code,dimensionName:entry.dimension.name,dimensionWeight:entry.dimension.weight}))},resultDetails:{create:details}}});const maturityData={personId:personRole.personId,roleId:personRole.roleId,modelVersionId:configured.modelVersion.id,personRoleId:input.personRoleId,periodId:input.periodId,selfAssessmentId:assessment.id,evaluatedAt:new Date(),score:resultScore,selfAssessmentScore:resultScore,calibratedScore:null,calibratedAt:null,calibratedById:null,calibrationComments:null,levelId};const maturity=existingMaturity?await transaction.roleMaturity.update({where:{id:existingMaturity.id},data:maturityData}):await transaction.roleMaturity.create({data:maturityData});await transaction.audit.create({data:{occurredAt:new Date(),userId:submission.submittedById,action:submission.mode==="SELF"?"SUBMIT_SELF_ASSESSMENT":"SUBMIT_ASSISTED_ASSESSMENT",entity:"ROLE_SELF_ASSESSMENT",recordId:assessment.id,newValue:{personId:personRole.personId,roleId:personRole.roleId,periodId:input.periodId,submissionMode:submission.mode,reason:submission.reason},result:"OK",origin:"WEB"}});return{assessmentId:assessment.id,roleMaturityId:maturity.id,score:resultScore,level:this.scoring.levelFor(resultScore),dimensionScores:details.filter(detail=>detail.scopeType==="DIMENSION").map(detail=>detail.score)}});
+      return this.prisma.$transaction(async transaction=>{const assessment=await transaction.roleSelfAssessment.create({data:{personId:personRole.personId,roleId:personRole.roleId,personRoleId:input.personRoleId,periodId:input.periodId,statusId:submittedStatusId,modelVersionId:configured.modelVersion.id,configurationVersion:configured.modelVersion.version,calculatedScore:resultScore,submittedAt:new Date(),requiresLeaderReview:false,teamCaseId:teamCase?.id,...submissionData,responses:{create:items.map(entry=>({behaviorId:entry.item.behaviorId,itemVersionId:entry.item.id,responseOptionId:selectedOptions.get(entry.item.id)!.id,score:answers.get(entry.item.behaviorId)!.score,comments:answers.get(entry.item.behaviorId)!.comments,behaviorStatement:entry.item.statement,behaviorWeight:entry.item.weight,dimensionCode:entry.dimension.code,dimensionName:entry.dimension.name,dimensionWeight:entry.dimension.weight}))},resultDetails:{create:details}}});const maturityData={personId:personRole.personId,roleId:personRole.roleId,modelVersionId:configured.modelVersion.id,personRoleId:input.personRoleId,periodId:input.periodId,selfAssessmentId:assessment.id,evaluatedAt:new Date(),score:resultScore,selfAssessmentScore:resultScore,calibratedScore:null,calibratedAt:null,calibratedById:null,calibrationComments:null,levelId};const maturity=existingMaturity?await transaction.roleMaturity.update({where:{id:existingMaturity.id},data:maturityData}):await transaction.roleMaturity.create({data:maturityData});await transaction.audit.create({data:{occurredAt:new Date(),userId:submission.submittedById,action:submission.mode==="SELF"?"SUBMIT_SELF_ASSESSMENT":"SUBMIT_ASSISTED_ASSESSMENT",entity:"ROLE_SELF_ASSESSMENT",recordId:assessment.id,newValue:{personId:personRole.personId,roleId:personRole.roleId,periodId:input.periodId,submissionMode:submission.mode,reason:submission.reason},result:"OK",origin:"WEB"}});return{assessmentId:assessment.id,roleMaturityId:maturity.id,score:resultScore,level:this.scoring.levelFor(resultScore),dimensionScores:details.filter(detail=>detail.scopeType==="DIMENSION").map(detail=>detail.score)}});
     }
 
     const behaviors = await this.prisma.observableBehavior.findMany({
@@ -676,21 +1158,27 @@ export class MaturityRepository {
     this.prisma.requireConnection();
     const maturity = await this.prisma.roleMaturity.findUnique({
       where: { id: input.roleMaturityId },
-      include: { selfAssessment:{select:{id:true,modelVersionId:true}},person:true,role:true,period:{include:{status:true}} },
+      include: { selfAssessment:{select:{id:true,modelVersionId:true,requiresLeaderReview:true,teamCase:{select:{reviewers:{select:{submittedAt:true,score:true}}}},leaderReview:{select:{submittedAt:true,score:true}}}},person:true,role:true,period:{include:{status:true}} },
     });
     if (!maturity) throw new NotFoundException("No se encontró el resultado de madurez");
     if(!maturity.selfAssessment)throw new BadRequestException("No existe una autoevaluación asociada a este resultado");
     if(!maturity.selfAssessment.modelVersionId)throw new BadRequestException("No se puede calibrar porque no se identificó la versión del modelo utilizada");
+    const reviewers = maturity.selfAssessment.teamCase?.reviewers;
+    const externalReviewAverage = reviewers ? averageOfSubmittedReviews(reviewers) : null;
+    if (reviewers && externalReviewAverage === null) throw new BadRequestException("Faltan evaluaciones externas");
+    const leaderReview = maturity.selfAssessment.leaderReview;
+    if (!reviewers && maturity.selfAssessment.requiresLeaderReview && (!leaderReview?.submittedAt || leaderReview.score === null)) throw new BadRequestException("Falta la evaluación del líder");
     if(maturity.period.status.code!=="CALIBRACION")throw new BadRequestException("El período no se encuentra en etapa de calibración");
     if(maturity.calibratedAt)throw new BadRequestException("Esta autoevaluación ya fue calibrada");
     const existingCalibration=await this.prisma.roleMaturity.findFirst({where:{id:{not:maturity.id},periodId:maturity.periodId,modelVersionId:maturity.modelVersionId,calibratedAt:{not:null},personId:maturity.personId,roleId:maturity.roleId},select:{id:true}});
     if(existingCalibration)throw new BadRequestException("Esta persona y rol ya tienen una calibración final para el período");
-    const eligibilityWhere=await this.assignmentEligibilityWhere(maturity.period);
-    const relatedAssignments=await this.prisma.personRole.findMany({where:{deletedAt:null,personId:maturity.personId,roleId:maturity.roleId,...eligibilityWhere},include:{team:true}});
-    const relatedTeamIds=relatedAssignments.map(item=>item.teamId);
-    if (Number(maturity.selfAssessmentScore ?? maturity.score) !== input.calibratedScore && !input.comments?.trim()) {
+    const baseline = externalReviewAverage ?? Number(leaderReview?.score ?? maturity.selfAssessmentScore ?? maturity.score);
+    if (Math.abs(baseline - input.calibratedScore) > 0.000001 && !input.comments?.trim()) {
       throw new BadRequestException("Se requiere un comentario para modificar el puntaje");
     }
+    const eligibilityWhere = await this.assignmentEligibilityWhere(maturity.period);
+    const relatedAssignments=await this.prisma.personRole.findMany({where:{deletedAt:null,personId:maturity.personId,roleId:maturity.roleId,...eligibilityWhere},include:{team:true}});
+    const relatedTeamIds=relatedAssignments.map(item=>item.teamId);
 
     const mastery = input.mastery;
     const wantsMastery = Boolean(mastery?.trainingVerified || mastery?.campVerified || mastery?.teamMaturityId);
@@ -725,12 +1213,14 @@ export class MaturityRepository {
 
     return this.prisma.$transaction(async (transaction) => {
       const updated = await transaction.roleMaturity.update({
-        where: { id: input.roleMaturityId },
+        where: { id: input.roleMaturityId, calibratedAt: null, period: { status: { code: "CALIBRACION" } } },
         data: {
           calibratedScore: input.calibratedScore,
           score: input.calibratedScore,
           levelId,
           calibrationComments: input.comments,
+          calibrationStrengths: input.strengths || null,
+          calibrationOpportunities: input.opportunities || null,
           calibratedById: administratorId,
           calibratedAt: new Date(),
         },
@@ -767,7 +1257,8 @@ export class MaturityRepository {
           },
         });
       }
-      await transaction.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"CALIBRATE",entity:"ROLE_MATURITY",recordId:updated.id,oldValue:this.snapshot(maturity),newValue:this.snapshot(updated),result:"OK",origin:"WEB"}});
+      const auditResult = { ...updated, referenceScore: baseline, scoreAdjustment: Number((Number(updated.score) - baseline).toFixed(4)) };
+      await transaction.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"CALIBRATE",entity:"ROLE_MATURITY",recordId:updated.id,oldValue:this.snapshot(maturity),newValue:this.snapshot(auditResult),result:"OK",origin:"WEB"}});
       const template=await transaction.communicationTemplate.findFirst({where:{code:"MATURITY_RESULT_AVAILABLE",active:true}});
       if(template){const variables={personName:maturity.person.names,roleName:maturity.role.name,teamCode:relatedAssignments.map(item=>item.team.sourceId).join(", ")||"Sin equipo activo",periodName:maturity.period.name,score:input.calibratedScore.toFixed(2),levelName:level};const subject=template.subjectTemplate.replace(/\{\{(\w+)\}\}/g,(_,key)=>String(variables[key as keyof typeof variables]??""));await transaction.communication.create({data:{eventType:"MATURITY_RESULT_AVAILABLE",recipient:maturity.person.email,subject,templateCode:template.code,variables,status:maturity.person.email?"PENDIENTE":"OMITIDA_SIN_CORREO",source:"AUTOMATICA",dedupeKey:`MATURITY_RESULT_AVAILABLE:${updated.id}`,personRoleId:maturity.personRoleId,periodId:maturity.periodId,requestedById:administratorId}})}
       return { id: updated.id, score: Number(updated.score), level, masteryQualified };

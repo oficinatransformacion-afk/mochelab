@@ -244,6 +244,7 @@ model Person {
   assignments                  PersonRole[]
   maturityResults              RoleMaturity[]             @relation("PersonMaturityResults")
   maturityAssessments          RoleSelfAssessment[]       @relation("PersonMaturityAssessments")
+  maturityTeamCases            MaturityTeamCase[]
   user                         User?
   masteryTrainingRecipient     RoleMasteryQualification[] @relation("MasteryTrainingRecipient")
   macroprocessResponsibilities Macroprocess[]             @relation("MacroprocessResponsible")
@@ -269,6 +270,7 @@ model Role {
   assignments            PersonRole[]
   maturityResults        RoleMaturity[]           @relation("RoleMaturityResults")
   maturityAssessments    RoleSelfAssessment[]     @relation("RoleMaturityAssessments")
+  maturityTeamCases      MaturityTeamCase[]
   roleCourses            RoleCourse[]
   targets                IndicatorTarget[]
   observableBehaviors    ObservableBehaviorRole[]
@@ -430,6 +432,7 @@ model Period {
   roleMaturities         RoleMaturity[]
   teamMaturities         TeamMaturity[]
   selfAssessments        RoleSelfAssessment[]
+  maturityTeamCases      MaturityTeamCase[]
   communications         Communication[]
   assessmentModels       PeriodAssessmentModel[]
   eligibilitySnapshot    PeriodRoleEligibility[]
@@ -486,6 +489,8 @@ model RoleMaturity {
   levelId              String                    @map("level_id") @db.Uuid
   comments             String?
   calibrationComments  String?                   @map("calibration_comments")
+  calibrationStrengths String?                   @map("calibration_strengths")
+  calibrationOpportunities String?               @map("calibration_opportunities")
   calibratedById       String?                   @map("calibrated_by_id") @db.Uuid
   calibratedAt         DateTime?                 @map("calibrated_at") @db.Timestamptz(3)
   legacyRecord         Boolean                   @default(false) @map("legacy_record")
@@ -666,6 +671,7 @@ model PeriodAssessmentModel {
   roleId         String                 @map("role_id") @db.Uuid
   modelVersionId String                 @map("model_version_id") @db.Uuid
   active         Boolean                @default(true)
+  usesTeamReviewRules Boolean           @default(false) @map("uses_team_review_rules")
   period         Period                 @relation(fields: [periodId], references: [id])
   role           Role                   @relation(fields: [roleId], references: [id])
   modelVersion   AssessmentModelVersion @relation(fields: [modelVersionId], references: [id])
@@ -727,6 +733,8 @@ model RoleSelfAssessment {
   assistedAt           DateTime?                    @map("assisted_at") @db.Timestamptz(3)
   assistanceNotes      String?                      @map("assistance_notes")
   respondentConfirmed  Boolean                      @default(false) @map("respondent_confirmed")
+  requiresLeaderReview Boolean                      @default(false) @map("requires_leader_review")
+  teamCaseId           String?                      @unique @map("team_case_id") @db.Uuid
   person               Person                       @relation("PersonMaturityAssessments", fields: [personId], references: [id])
   role                 Role                         @relation("RoleMaturityAssessments", fields: [roleId], references: [id])
   personRole           PersonRole                   @relation(fields: [personRoleId], references: [id])
@@ -736,6 +744,8 @@ model RoleSelfAssessment {
   resultDetails        AssessmentResultDetail[]
   modelVersion         AssessmentModelVersion?      @relation(fields: [modelVersionId], references: [id])
   maturity             RoleMaturity?
+  leaderReview         MaturityLeaderReview?
+  teamCase             MaturityTeamCase?             @relation(fields: [teamCaseId], references: [id])
   submittedBy          User?                        @relation("SelfAssessmentSubmitter", fields: [submittedById], references: [id])
   createdAt            DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -744,6 +754,54 @@ model RoleSelfAssessment {
   @@index([personId, roleId, periodId])
   @@index([periodId, statusId])
   @@map("role_self_assessment")
+}
+
+model MaturityLeaderReview {
+  assessmentId String             @id @map("assessment_id") @db.Uuid
+  leaderId     String             @map("leader_id") @db.Uuid
+  assignedAt   DateTime           @default(now()) @map("assigned_at") @db.Timestamptz(3)
+  submittedAt  DateTime?          @map("submitted_at") @db.Timestamptz(3)
+  score        Decimal?           @db.Decimal(8, 4)
+  answers      Json?
+  assessment   RoleSelfAssessment @relation(fields: [assessmentId], references: [id])
+  leader       User               @relation(fields: [leaderId], references: [id])
+
+  @@index([leaderId, submittedAt])
+  @@map("maturity_leader_review")
+}
+
+model MaturityTeamCase {
+  id             String               @id @default(uuid()) @db.Uuid
+  periodId       String               @map("period_id") @db.Uuid
+  personId       String               @map("person_id") @db.Uuid
+  roleId         String               @map("role_id") @db.Uuid
+  assignmentIds  String[]             @map("assignment_ids") @db.Uuid
+  teams          Json
+  period         Period               @relation(fields: [periodId], references: [id])
+  person         Person               @relation(fields: [personId], references: [id])
+  role           Role                 @relation(fields: [roleId], references: [id])
+  selfAssessment RoleSelfAssessment?
+  reviewers      MaturityTeamReview[]
+
+  @@unique([periodId, personId, roleId])
+  @@map("maturity_team_case")
+}
+
+model MaturityTeamReview {
+  id           String           @id @default(uuid()) @db.Uuid
+  caseId       String           @map("case_id") @db.Uuid
+  reviewerId   String           @map("reviewer_id") @db.Uuid
+  reviewerName String           @map("reviewer_name")
+  teams        Json
+  submittedAt  DateTime?        @map("submitted_at") @db.Timestamptz(3)
+  score        Decimal?         @db.Decimal(8, 4)
+  answers      Json?
+  case         MaturityTeamCase @relation(fields: [caseId], references: [id])
+  reviewer     User             @relation(fields: [reviewerId], references: [id])
+
+  @@unique([caseId, reviewerId])
+  @@index([reviewerId, submittedAt])
+  @@map("maturity_team_review")
 }
 
 model PersonRoleAssessmentModel {
@@ -1192,6 +1250,8 @@ model User {
   masteryReviews          RoleMasteryQualification[] @relation("MasteryReviewer")
   requestedCommunications Communication[]            @relation("CommunicationRequester")
   submittedAssessments    RoleSelfAssessment[]       @relation("SelfAssessmentSubmitter")
+  maturityLeaderReviews   MaturityLeaderReview[]
+  maturityTeamReviews     MaturityTeamReview[]
   createdAt               DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(3)
 

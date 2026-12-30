@@ -1,11 +1,13 @@
+import { CalibrationComparison, CalibrationNextStep, CalibrationNotes, baseForCalibration, calibrationInput, type CalibrationReviewContext } from "./CalibrationComparison";
 import { useEffect, useMemo, useState } from "react";
-import { BarChart3, Scale } from "lucide-react";
-import { ConfirmationDialog } from "../components/ConfirmationDialog";
+import { BarChart3 } from "lucide-react";
+import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
+import { CalibrationConfirmation, CalibrationFields, CalibrationScores } from "./CalibrationResult";
 import { apiUrl, demoHeaders } from "../directory/DirectoryShell";
 
 type ResponseRow = { behaviorId: string; statement: string; score: number; comments: string | null; dimensionCode: string; dimensionName: string };
 type ResultDetail = { scopeType: "SECTION" | "DIMENSION" | "LEVEL" | "TOTAL"; scopeCode: string; scopeName: string; score: number | null; positiveCount: number | null; responseCount: number; completionPercentage: number | null; weight: number };
-type Detail = { id: string; personId: string; person: string; role: string; team: string; period: string; periodStatus:string; model:{id:string;name:string;version:string}|null; integrity:{canCalibrate:boolean;reason:string|null}; originalScore: number; calibratedScore: number | null; calibratedAt: string | null; calibrationComments: string | null; level:string; responses: ResponseRow[]; resultDetails: ResultDetail[]; people: { id: string; names: string }[]; officialTeamMaturities: { id: string }[] };
+type Detail = CalibrationReviewContext & { requiresLeaderReview: boolean; calibrationStrengths: string | null; calibrationOpportunities: string | null; id: string; personId: string; person: string; role: string; team: string; period: string; periodStatus:string; model:{id:string;name:string;version:string}|null; integrity:{canCalibrate:boolean;reason:string|null}; calibratedScore: number | null; calibratedAt: string | null; calibrationComments: string | null; level:string; responses: ResponseRow[]; resultDetails: ResultDetail[]; people: { id: string; names: string }[]; officialTeamMaturities: { id: string; teamId: string }[]; teams?: { id: string; label: string }[] };
 type DimensionScore = { code: string; name: string; score: number; sectionCode: string; sectionName: string };
 
 function scoreTone(score: number) {
@@ -59,35 +61,112 @@ function DimensionScoreChart({ details, responses }: { details: ResultDetail[]; 
 export function CalibrationPage() {
   const id = new URLSearchParams(location.search).get("id");
   const [data, setData] = useState<Detail | null>(null), [score, setScore] = useState(0), [scoreInput, setScoreInput] = useState("0.00"), [comments, setComments] = useState(""), [message, setMessage] = useState(""), [confirming, setConfirming] = useState(false), [saving, setSaving] = useState(false), [confirmError, setConfirmError] = useState("");
+  const [strengths, setStrengths] = useState("");
+  const [opportunities, setOpportunities] = useState("");
+  const [revision,setRevision] = useState(0);
+  const [masteryTeamId, setMasteryTeamId] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [evaluateMastery,setEvaluateMastery]=useState(false),[training, setTraining] = useState(false), [trainedPersonId, setTrainedPersonId] = useState(""), [trainingEvidence, setTrainingEvidence] = useState(""), [camp, setCamp] = useState(false), [campName, setCampName] = useState(""), [campDate, setCampDate] = useState(""), [campEvidence, setCampEvidence] = useState("");
 
   useEffect(() => {
-    if (!id) { setMessage("Selecciona una autoevaluación desde la bandeja."); return; }
+    if (!id) return;
+    setLoadError("");
     fetch(`${apiUrl}/api/maturity/admin/calibrations/${id}`, { headers: demoHeaders }).then(async response => {
       if (!response.ok) throw new Error("No se pudo cargar la calibración");
       return response.json() as Promise<Detail>;
-    }).then(item => { const initialScore = item.calibratedScore ?? item.originalScore; setData(item); setScore(initialScore); setScoreInput(initialScore.toFixed(2)); setComments(item.calibrationComments ?? ""); }).catch((error: Error) => setMessage(error.message));
-  }, [id]);
+    }).then(item => { const initialScore = item.calibratedScore ?? baseForCalibration(item); setData(item); setScore(initialScore ?? Number.NaN); setScoreInput(initialScore===null?"":calibrationInput(initialScore)); setComments(item.calibrationComments ?? ""); setStrengths(item.calibrationStrengths ?? ""); setOpportunities(item.calibrationOpportunities ?? ""); }).catch((error: Error) => setLoadError(error.message));
+  }, [id,revision]);
 
-  if (!data) return <main className="min-h-screen bg-slate-100 p-8">{message || "Cargando calibración…"}</main>;
-  const readonly = Boolean(data.calibratedAt), official = Number.isFinite(score) && score >= 1.5, changed = Number.isFinite(score) && Math.abs(score - data.originalScore) > 0.000001, significantAdjustment = changed && Math.abs(score - data.originalScore) > 0.25, wantsMastery = official&&evaluateMastery;
-  const masteryComplete = training && Boolean(trainedPersonId) && Boolean(trainingEvidence.trim()) && camp && Boolean(campName.trim()) && Boolean(campDate) && Boolean(campEvidence.trim()) && data.officialTeamMaturities.length > 0;
-  const valid = !readonly && data.integrity.canCalibrate && Number.isFinite(score) && score >= 0 && score <= 2 && (!changed || Boolean(comments.trim())) && (!wantsMastery || masteryComplete);
-  const originalLevel=resultingLevel(data.originalScore),finalLevel=readonly?displayLevel(data.level):(wantsMastery&&masteryComplete?"Maestro":resultingLevel(score));
+  if (!data) return <main className="mx-auto max-w-6xl space-y-4 px-4 py-6 sm:px-6">
+    <a href="/madurez/calibraciones" className="text-sm font-bold underline">Volver a Calibraciones</a>
+    {!id ? <EmptyState title="Selecciona un caso" detail="Abre una persona desde la bandeja de Calibraciones."/>
+      : loadError ? <ErrorState message={loadError} onRetry={() => setRevision(value => value + 1)}/>
+      : <LoadingState label="Cargando revisión…"/>}
+  </main>;
+  const baseline = baseForCalibration(data);
+  const readonly = Boolean(data.calibratedAt), official = Number.isFinite(score) && score >= 1.5, changed = Number.isFinite(score) && baseline !== null && Math.abs(score - baseline) > 0.000001, significantAdjustment = baseline !== null && changed && Math.abs(score - baseline) > 0.25, wantsMastery = official&&evaluateMastery;
+  const eligibleTeam = data.officialTeamMaturities.length === 1 ? data.officialTeamMaturities[0].id : masteryTeamId;
+  const masteryComplete = training && Boolean(trainedPersonId) && Boolean(trainingEvidence.trim()) && camp && Boolean(campName.trim()) && Boolean(campDate) && Boolean(campEvidence.trim()) && data.officialTeamMaturities.some(item => item.id === eligibleTeam);
+  const valid = !readonly && data.integrity.canCalibrate && baseline !== null && Number.isFinite(score) && score >= 0 && score <= 2 && (!changed || Boolean(comments.trim())) && (!wantsMastery || masteryComplete);
+  const finalLevel=readonly?displayLevel(data.level):(wantsMastery&&masteryComplete?"Maestro":resultingLevel(score));
 
   async function save() {
-    if (!valid) return;
+    if (!valid || saving) return;
     setSaving(true); setConfirmError("");
-    const mastery = wantsMastery&&masteryComplete ? { trainedPersonId, trainingEvidence: trainingEvidence.trim(), trainingVerified: true, campVerified: true, campName: campName.trim(), campDate, campEvidence: campEvidence.trim(), teamMaturityId: data!.officialTeamMaturities[0].id } : undefined;
+    const mastery = wantsMastery&&masteryComplete ? { trainedPersonId, trainingEvidence: trainingEvidence.trim(), trainingVerified: true, campVerified: true, campName: campName.trim(), campDate, campEvidence: campEvidence.trim(), teamMaturityId: eligibleTeam } : undefined;
     try {
-      const response = await fetch(`${apiUrl}/api/maturity/admin/calibrations/${data!.id}`, { method: "PATCH", headers: { ...demoHeaders, "Content-Type": "application/json" }, body: JSON.stringify({ calibratedScore: score, comments: comments || undefined, mastery }) });
+      const response = await fetch(`${apiUrl}/api/maturity/admin/calibrations/${data!.id}`, { method: "PATCH", headers: { ...demoHeaders, "Content-Type": "application/json" }, body: JSON.stringify({ calibratedScore: score, comments: comments || undefined, strengths, opportunities, mastery }) });
       const body = await response.json().catch(() => ({}));
-      if (response.ok) { setData({ ...data!, calibratedScore: score, calibratedAt: new Date().toISOString(), calibrationComments: comments,level:body.level??data!.level }); setScoreInput(score.toFixed(2)); setMessage(`Calibración guardada. Nivel final: ${body.level}.`); setConfirming(false); }
+      if (response.ok) { setData({ ...data!, calibratedScore: score, calibratedAt: new Date().toISOString(), calibrationComments: comments,calibrationStrengths: strengths,calibrationOpportunities: opportunities,level:body.level??data!.level }); setScoreInput(calibrationInput(score)); setMessage(`Calibración guardada. Nivel final ${displayLevel(body.level ?? finalLevel)}.`); setConfirming(false); }
       else setConfirmError(body.message ?? "No se pudo guardar la calibración");
-    } finally { setSaving(false); }
+    } catch (error) { setConfirmError(error instanceof Error ? error.message : "No se pudo guardar la calibración"); } finally { setSaving(false); }
   }
 
-  return <main className="min-h-screen bg-slate-100 text-slate-950"><header className="border-b bg-white"><div className="mx-auto flex max-w-7xl justify-between px-5 py-4"><a href="/madurez/calibraciones" className="font-bold">← Calibraciones</a><b>Administrador</b></div></header><div className="mx-auto max-w-7xl px-5 py-8"><h1 className="text-3xl font-bold">Revisión y calibración</h1><p className="mt-2 text-slate-600">{data.person} · {data.role} · {data.team} · {data.period}</p>{data.model?<p className="mt-3 w-fit rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Modelo aplicado: {data.model.name} · versión {data.model.version}</p>:<p className="mt-3 w-fit rounded-xl bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-900">No se identificó la versión histórica del modelo.</p>}<div className="mt-8 grid gap-7 2xl:grid-cols-[minmax(0,1fr)_22rem]"><section className="space-y-5"><DimensionScoreChart details={data.resultDetails ?? []} responses={data.responses}/><details className="rounded-2xl bg-white p-5 shadow-sm"><summary className="cursor-pointer font-bold text-slate-700">Ver respuestas originales ({data.responses.length})</summary><div className="mt-4 max-h-[34rem] overflow-y-auto pr-2">{data.responses.map(item => <div key={item.behaviorId} className="border-t py-4"><p className="text-sm font-semibold text-emerald-700">{item.dimensionName}</p><p className="mt-1">{item.statement}</p><p className="mt-2 font-bold">Puntaje: {item.score}</p>{item.comments && <p className="text-sm text-slate-500">{item.comments}</p>}</div>)}</div></details>
-    {official && !readonly&&<article className="rounded-2xl bg-white p-5 shadow-sm"><div className="flex items-start justify-between gap-4"><div><h2 className="text-xl font-bold">Evaluación para nivel Maestro</h2><p className="mt-2 text-sm text-slate-600">Actívala únicamente cuando quieras verificar los criterios adicionales de Maestro.</p></div><button type="button" role="switch" aria-checked={evaluateMastery} onClick={()=>setEvaluateMastery(value=>!value)} className={`relative h-7 w-12 shrink-0 rounded-full transition ${evaluateMastery?"bg-emerald-600":"bg-slate-300"}`}><span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${evaluateMastery?"left-6":"left-1"}`}/></button></div>{evaluateMastery&&<div className="mt-5 border-t pt-5"><p className="text-sm font-semibold text-slate-700">Para Maestro deben cumplirse y documentarse las tres condiciones.</p><label className="mt-4 flex gap-3"><input type="checkbox" checked={training} onChange={event => setTraining(event.target.checked)}/>Ha formado a una persona</label>{training && <div className="mt-2 grid gap-2"><select value={trainedPersonId} onChange={event => setTrainedPersonId(event.target.value)} className="rounded-xl border p-3"><option value="">Selecciona la persona formada</option>{data.people.map(person => <option key={person.id} value={person.id}>{person.names}</option>)}</select><textarea value={trainingEvidence} onChange={event => setTrainingEvidence(event.target.value)} placeholder="Evidencia o detalle de la formación" className="rounded-xl border p-3"/></div>}<label className="mt-4 flex gap-3"><input type="checkbox" checked={camp} onChange={event => setCamp(event.target.checked)}/>Ha facilitado un campamento</label>{camp && <div className="mt-2 grid gap-2 sm:grid-cols-2"><input value={campName} onChange={event => setCampName(event.target.value)} placeholder="Nombre del campamento" className="rounded-xl border p-3"/><input type="date" max={new Date().toISOString().slice(0, 10)} value={campDate} onChange={event => setCampDate(event.target.value)} className="rounded-xl border p-3"/><textarea value={campEvidence} onChange={event => setCampEvidence(event.target.value)} placeholder="Evidencia o detalle del campamento" className="rounded-xl border p-3 sm:col-span-2"/></div>}<p className={`mt-4 rounded-xl p-3 text-sm font-semibold ${data.officialTeamMaturities.length ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{data.officialTeamMaturities.length ? "✓ El equipo está en nivel Oficial" : "El equipo aún no está en nivel Oficial"}</p></div>}</article>}
-    </section><aside><div className="rounded-2xl bg-slate-950 p-6 text-white"><p className="text-sm text-emerald-400">Puntaje enviado</p><p className="text-4xl font-bold">{data.originalScore.toFixed(2)}</p><p className="mt-1 text-sm text-slate-400">Nivel enviado: <b className="text-white">{originalLevel}</b></p><label className="mt-6 block text-sm font-semibold text-emerald-400">Puntaje calibrado<input aria-label="Puntaje calibrado" disabled={readonly||!data.integrity.canCalibrate} type="number" min="0" max="2" step=".01" value={scoreInput} onChange={event => { const value = event.target.value; setScoreInput(value); setScore(value.trim() === "" ? Number.NaN : Number(value)); }} onBlur={() => { if (Number.isFinite(score)) setScoreInput(score.toFixed(2)); }} className="mt-2 w-full rounded-xl border border-slate-600 bg-slate-900 p-3 text-3xl font-bold text-white caret-white [-webkit-text-fill-color:white] disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:opacity-100"/></label><div className="mt-3 flex items-center justify-between text-sm"><span className="text-slate-400">Nivel final</span><strong className={originalLevel!==finalLevel?"text-amber-300":"text-white"}>{finalLevel}</strong></div>{originalLevel!==finalLevel&&<p className="mt-3 rounded-lg bg-amber-950/70 p-3 text-sm font-semibold text-amber-200">Cambio de nivel: {originalLevel} → {finalLevel}</p>}<label className="mt-5 block text-sm font-semibold text-emerald-400">Justificación del ajuste {changed&&<span className="text-rose-300">(obligatoria)</span>}<textarea aria-invalid={changed&&!comments.trim()} disabled={readonly||!data.integrity.canCalibrate} rows={4} value={comments} onChange={event=>setComments(event.target.value)} className={`mt-2 w-full rounded-xl border bg-slate-900 p-3 font-normal text-white caret-white [-webkit-text-fill-color:white] disabled:bg-slate-800 ${changed&&!comments.trim()?"border-rose-400":"border-slate-600"}`} placeholder="Describe la evidencia que sustenta el ajuste"/></label>{changed&&!comments.trim()&&<p className="mt-2 text-sm font-semibold text-rose-300">Debes justificar por qué cambia el puntaje.</p>}{significantAdjustment && <p role="alert" className="mt-4 rounded-lg border border-amber-400/60 bg-amber-950/70 p-3 text-sm font-semibold text-amber-200">La diferencia supera ±0.25. Verifica el resultado y detalla la evidencia del ajuste.</p>}{!data.integrity.canCalibrate&&!readonly&&<p role="alert" className="mt-4 rounded-lg bg-rose-950 p-3 text-sm font-semibold text-rose-200">No se puede calibrar: {data.integrity.reason}.</p>}{readonly && <p className="mt-4 rounded-lg bg-emerald-950 p-3 text-sm font-semibold text-emerald-300">Calibración final guardada</p>}<button disabled={!valid} onClick={() => { setConfirmError(""); setConfirming(true); }} className="mt-6 w-full rounded-xl bg-emerald-500 p-3 font-bold text-slate-950 disabled:bg-slate-700 disabled:text-slate-400">Guardar calibración</button></div>{message && <p className="mt-4 rounded-xl bg-emerald-50 p-4 font-semibold text-emerald-900">{message}</p>}</aside></div></div>{confirming && <ConfirmationDialog title="Confirmar calibración final" description="Este resultado quedará cerrado para el período seleccionado." icon={<Scale size={20}/>} confirmLabel="Guardar resultado final" busy={saving} error={confirmError} onClose={() => setConfirming(false)} onConfirm={() => void save()}><div className="rounded-xl bg-slate-50 p-4"><strong>{data.person}</strong><span className="mt-1 block text-sm text-slate-500">{data.role} · {data.team} · {data.period}</span></div><dl className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-xl border p-3"><dt className="text-xs font-bold uppercase text-slate-500">Puntaje enviado</dt><dd className="mt-1 text-2xl font-bold">{data.originalScore.toFixed(2)}</dd><small>{originalLevel}</small></div><div className="rounded-xl border p-3"><dt className="text-xs font-bold uppercase text-slate-500">Puntaje final</dt><dd className="mt-1 text-2xl font-bold">{score.toFixed(2)}</dd><small>{finalLevel}</small></div></dl>{originalLevel!==finalLevel&&<p className="mt-4 rounded-xl bg-sky-50 p-3 text-sm font-semibold text-sky-900">El nivel cambiará de {originalLevel} a {finalLevel}.</p>}{significantAdjustment && <p role="alert" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-900">La diferencia supera ±0.25. Confirma que la justificación contiene la evidencia del ajuste.</p>}<p className="mt-4 text-sm text-slate-700">Después de guardar, la calibración no podrá modificarse.</p></ConfirmationDialog>}</main>;
+  return <main className="min-h-screen bg-slate-100 text-slate-950">
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+      <header className="min-w-0">
+        <a href="/madurez/calibraciones" className="text-sm font-bold text-emerald-800 underline">Volver a Calibraciones</a>
+        <h1 className="mt-3 text-2xl font-bold sm:text-3xl">Revisión completa</h1>
+        <h2 className="mt-2 text-lg font-bold [overflow-wrap:anywhere]">{data.person}</h2>
+        <p className="mt-1 text-sm text-slate-600 [overflow-wrap:anywhere]">{data.role} · {data.team} · {data.period}</p>
+        <p className="mt-1 text-sm text-slate-600 [overflow-wrap:anywhere]">{data.model ? `${data.model.name} · versión ${data.model.version}` : "Modelo histórico por identificar."}</p>
+      </header>
+      {!readonly && <CalibrationNextStep detail={data}/>}
+      <CalibrationScores detail={data}/>
+      <CalibrationComparison detail={data} onAssigned={() => setRevision(value => value + 1)}/>
+      <article className="space-y-4 rounded-xl border bg-white p-4 sm:p-5">
+        <h2 className="text-lg font-bold">Resultado oficial</h2>
+        {readonly && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">{message || "Resultado final guardado."}</p>}
+        <CalibrationFields disabled={readonly || !data.integrity.canCalibrate} readonly={readonly}
+          baseline={baseline} score={score} input={scoreInput} finalLevel={finalLevel} comments={comments} changed={changed}
+          onInput={value => { setScoreInput(value); setScore(value.trim() ? Number(value) : Number.NaN); }}
+          onBlur={() => { if (Number.isFinite(score)) setScoreInput(calibrationInput(score)); }} onComments={setComments}/>
+        <CalibrationNotes strengths={strengths} opportunities={opportunities} disabled={readonly || !data.integrity.canCalibrate} onStrengths={setStrengths} onOpportunities={setOpportunities}/>
+        {significantAdjustment && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">La diferencia supera ±0.25. Detalla la evidencia del ajuste.</p>}
+
+        {!readonly && data.integrity.canCalibrate && <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <h3 className="font-bold">Evaluación para nivel Maestro</h3>
+          {official ? <label className="mt-3 flex items-start gap-2 text-sm font-semibold">
+            <input type="checkbox" checked={evaluateMastery} onChange={event => setEvaluateMastery(event.target.checked)} className="mt-1"/>
+            Verificar requisitos de Maestro
+          </label> : <p className="mt-1 text-sm text-slate-600">Disponible cuando el puntaje alcanza el nivel Oficial (1.50).</p>}
+          {wantsMastery && <>
+            <p className="mt-3 text-sm text-slate-700">Documenta la formación y el campamento. Selecciona un equipo en nivel Oficial del mismo período.</p>
+            <div className="mt-3 grid gap-3 lg:grid-cols-2">
+              <section className="min-w-0 space-y-3 rounded-lg border bg-white p-3">
+                <h4 className="font-bold">Formación</h4>
+                <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={training} onChange={event => setTraining(event.target.checked)} className="mt-1"/>Ha formado a una persona</label>
+                {training && <>
+                  <label className="block text-sm font-semibold">Persona formada<select className="control mt-1 block w-full" value={trainedPersonId} onChange={event => setTrainedPersonId(event.target.value)}><option value="">Selecciona una persona</option>{data.people.map(person => <option key={person.id} value={person.id}>{person.names}</option>)}</select></label>
+                  <label className="block text-sm font-semibold">Evidencia de formación<textarea className="control mt-1 block w-full" value={trainingEvidence} onChange={event => setTrainingEvidence(event.target.value)} rows={2}/></label>
+                </>}
+              </section>
+              <section className="min-w-0 space-y-3 rounded-lg border bg-white p-3">
+                <h4 className="font-bold">Campamento</h4>
+                <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={camp} onChange={event => setCamp(event.target.checked)} className="mt-1"/>Ha facilitado un campamento</label>
+                {camp && <>
+                  <label className="block text-sm font-semibold">Nombre del campamento<input className="control mt-1 block w-full" value={campName} onChange={event => setCampName(event.target.value)}/></label>
+                  <label className="block text-sm font-semibold">Fecha del campamento<input type="date" max={new Date().toISOString().slice(0, 10)} className="control mt-1 block w-full" value={campDate} onChange={event => setCampDate(event.target.value)}/></label>
+                  <label className="block text-sm font-semibold">Evidencia del campamento<textarea className="control mt-1 block w-full" value={campEvidence} onChange={event => setCampEvidence(event.target.value)} rows={2}/></label>
+                </>}
+              </section>
+            </div>
+            {data.officialTeamMaturities.length ? <label className="mt-3 block text-sm font-semibold">Equipo Oficial
+              <select className="control mt-1 block w-full" value={eligibleTeam} onChange={event => setMasteryTeamId(event.target.value)}>
+                {data.officialTeamMaturities.length > 1 && <option value="">Selecciona un equipo</option>}
+                {data.officialTeamMaturities.map(team => <option key={team.id} value={team.id}>{data.teams?.find(item => item.id === team.teamId)?.label ?? data.team}</option>)}
+              </select>
+            </label> : <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Falta un equipo en nivel Oficial para este período. <a href="/madurez/equipos?tab=teams" className="font-bold underline">Revisar resultados de equipos</a></p>}
+            <p className="mt-3 text-sm font-semibold text-slate-700">{masteryComplete ? "Los tres requisitos están completos." : "Completa los requisitos para guardar el nivel Maestro."}</p>
+          </>}
+        </section>}
+        {!readonly && <div className="border-t pt-4">
+          <button type="button" disabled={!valid} onClick={() => { setConfirmError(""); setConfirming(true); }} className="brand-action w-full rounded-lg px-4 py-2 font-bold disabled:opacity-40 sm:w-auto">Revisar y guardar</button>
+        </div>}
+      </article>
+      <DimensionScoreChart details={data.resultDetails ?? []} responses={data.responses}/>
+    </div>
+    {confirming && <CalibrationConfirmation detail={data} score={score} finalLevel={finalLevel} busy={saving} error={confirmError}
+      onClose={() => setConfirming(false)} onConfirm={() => void save()}/>}
+  </main>;
 }
