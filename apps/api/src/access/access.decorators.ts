@@ -4,6 +4,9 @@ export const REQUIRED_PROFILE_KEY = "mochelab.requiredProfile";
 
 export const AdminOnly = () => SetMetadata(REQUIRED_PROFILE_KEY, "ADMIN");
 
+export const SIGNED_SESSION_KEY = "mochelab.signedSession";
+export const RequireSignedSession = () => SetMetadata(SIGNED_SESSION_KEY, true);
+
 export const REQUIRED_PERMISSION_KEY = "mochelab.requiredPermission";
 export type PermissionAction = "view" | "create" | "edit" | "delete";
 export const RequirePermission = (moduleCode:string,action:PermissionAction) =>

@@ -1,7 +1,7 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Optional, Param, Patch, Post, Query, UnauthorizedException } from "@nestjs/common";
-import { CalibrateRoleMaturitySchema, SubmitSelfAssessmentSchema } from "@mochelab/shared";
-import { AdminOnly, RequirePermission } from "../access/access.decorators";
-import { AccessService,profileCode,type ProfileCode } from "../access/access.service";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Optional, Param, ParseUUIDPipe, Patch, Post, Query, UnauthorizedException } from "@nestjs/common";
+import { CalibrateRoleMaturitySchema, SubmitLeaderAssessmentSchema, SubmitSelfAssessmentSchema } from "@mochelab/shared";
+import { AdminOnly, RequirePermission, RequireSignedSession } from "../access/access.decorators";
+import { AccessService,profileCode } from "../access/access.service";
 import { MaturityRepository } from "./maturity.repository";
 
 @AdminOnly()
@@ -19,6 +19,13 @@ export class MaturityController {
 
   @Get("periods/:id/eligibility-preview")
   periodEligibilityPreview(@Param("id") id:string){return this.repository.periodEligibilityPreview(id);}
+
+  @Get("periods/:id/team-review-preview")
+  @RequireSignedSession()
+  async teamReviewPreview(@Param("id", ParseUUIDPipe) id: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    await this.access.getUserId("ADMIN", email);
+    return this.repository.teamReviewPreview(id);
+  }
 
   @Post("periods")
   async createPeriod(@Body() body: { code: string; name: string; startDate: string; endDate: string; selfAssessmentOpensAt: string; selfAssessmentClosesAt: string; calibrationClosesAt: string; configurationVersion?: string; roleModels?:{roleId:string;modelVersionId:string}[] },@Headers("x-mochelab-demo-user-email") email?:string) {
@@ -78,11 +85,13 @@ export class MaturityController {
   async updateBehavior(@Param("id") id: string, @Body() body: { statement?: string; helpText?: string; weight?: number; active?: boolean; roleIds?: string[] },@Headers("x-mochelab-demo-user-email") email?:string) { return this.repository.updateBehavior(id, body,await this.access.getUserId("ADMIN",email)); }
 
   @Get("calibrations/pending")
+  @RequireSignedSession()
   listPendingCalibrations() {
     return this.repository.listPendingCalibrations();
   }
 
   @Get("calibrations")
+  @RequireSignedSession()
   listCalibrations(){return this.repository.listCalibrations();}
 
   @Get("team-maturities")
@@ -100,10 +109,29 @@ export class MaturityController {
   @Get("history")
   maturityHistory(@Query("periodId") periodId?:string,@Query("teamId") teamId?:string){return this.repository.maturityHistory({periodId,teamId});}
 
+  @Get("leader-options")
+  @RequireSignedSession()
+  async leaderOptions(@Query("search") search?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    await this.access.getUserId("ADMIN", email);
+    return this.repository.leaderOptions(search);
+  }
+
+  @Patch("calibrations/:id/leader")
+  @RequireSignedSession()
+  async assignLeader(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body("leaderId", ParseUUIDPipe) leaderId: string,
+    @Headers("x-mochelab-demo-user-email") email?: string,
+  ) {
+    return this.repository.assignLeader(id, leaderId, await this.access.getUserId("ADMIN", email));
+  }
+
   @Get("calibrations/:roleMaturityId")
+  @RequireSignedSession()
   getCalibration(@Param("roleMaturityId") roleMaturityId: string) { return this.repository.getCalibration(roleMaturityId); }
 
   @Patch("calibrations/:roleMaturityId")
+  @RequireSignedSession()
   calibrate(
     @Param("roleMaturityId") roleMaturityId: string,
     @Headers("x-mochelab-demo-user-email") email: string | undefined,
@@ -145,33 +173,58 @@ export class SelfAssessmentController {
     return this.repository.maturityHistory({periodId,teamId},await this.scope(profile,email));
   }
 
+  @Get("overview/population")
+  @RequireSignedSession()
+  async overviewPopulation(@Query("periodId", ParseUUIDPipe) periodId: string, @Headers("x-mochelab-demo-profile") profile?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    return this.repository.maturityPopulation(periodId, await this.scope(profile, email));
+  }
+
   @Get("self-assessment-form")
+  @RequireSignedSession()
   async form(@Query("personRoleId") currentPersonRoleId?: string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string) {
-    if (process.env.NODE_ENV === "production") throw new UnauthorizedException("La autenticación corporativa aún no está configurada");
-    const identityProfile:ProfileCode=profileCode(profile);
-    const [teamIds,personId]=await Promise.all([this.scope(profile,email),this.access?this.access.getPersonId(identityProfile,email):Promise.resolve(null)]);
-    return this.repository.getSelfAssessmentForm(currentPersonRoleId,teamIds,personId);
+    const userId = await this.access!.getUserId(profileCode(profile), email);
+    const personId = await this.repository.assessmentPerson(userId);
+    return this.repository.getSelfAssessmentForm(currentPersonRoleId, null, personId);
   }
 
   @Post("self-assessments")
   @RequirePermission("MADUREZ","create")
+  @RequireSignedSession()
   async submit(
     @Headers("x-mochelab-demo-person-role-id") currentPersonRoleId: string | undefined,
     @Body() body: unknown,
     @Headers("x-mochelab-demo-profile") profile?:string,
     @Headers("x-mochelab-demo-user-email") email?:string,
   ) {
-    if (process.env.NODE_ENV === "production") {
-      throw new UnauthorizedException("La autenticación corporativa aún no está configurada");
-    }
     const parsed = SubmitSelfAssessmentSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
     if (!currentPersonRoleId || currentPersonRoleId !== parsed.data.personRoleId) {
       throw new UnauthorizedException("La autoevaluación solo puede enviarla el rol autenticado");
     }
-    const identityProfile:ProfileCode=profileCode(profile);
-    const [teamIds,personId]=await Promise.all([this.scope(profile,email),this.access?this.access.getPersonId(identityProfile,email):Promise.resolve(null)]);
-    await this.repository.assertPersonRoleScope(currentPersonRoleId,teamIds,personId);
-    return this.repository.submitSelfAssessment(parsed.data,{mode:"SELF",submittedById:await this.access!.getUserId(identityProfile,email)});
+    const userId = await this.access!.getUserId(profileCode(profile), email);
+    const personId = await this.repository.assessmentPerson(userId);
+    await this.repository.assertPersonRoleScope(currentPersonRoleId, null, personId);
+    return this.repository.submitSelfAssessment(parsed.data,{mode:"SELF",submittedById:userId});
+  }
+
+  @Get("leader-assessments")
+  @RequireSignedSession()
+  async leaderAssessments(@Headers("x-mochelab-demo-profile") profile?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    return this.repository.leaderAssessments(await this.access!.getUserId(profileCode(profile), email));
+  }
+
+  @Get("leader-assessments/:id")
+  @RequireSignedSession()
+  async leaderForm(@Param("id", ParseUUIDPipe) id: string, @Headers("x-mochelab-demo-profile") profile?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    return this.repository.leaderAssessmentForm(id, await this.access!.getUserId(profileCode(profile), email));
+  }
+
+  @Post("leader-assessments/:id")
+  @RequireSignedSession()
+  @RequirePermission("MADUREZ", "create")
+  async submitLeader(@Param("id", ParseUUIDPipe) id: string, @Body() body: unknown, @Headers("x-mochelab-demo-profile") profile?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
+    const parsed = SubmitLeaderAssessmentSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    return this.repository.submitLeaderAssessment(id, await this.access!.getUserId(profileCode(profile), email), parsed.data.answers);
   }
 }

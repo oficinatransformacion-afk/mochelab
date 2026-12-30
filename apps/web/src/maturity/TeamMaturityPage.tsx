@@ -1,130 +1,501 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, SlidersHorizontal, Trophy, UserRound, UsersRound, X } from "lucide-react";
-import { apiUrl, demoHeaders, demoProfile } from "../directory/DirectoryShell";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, CheckCircle2, ClipboardList, SlidersHorizontal, Trophy, UserRound, X } from "lucide-react";
+import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
 import { MultiSelect } from "../components/MultiSelect";
+import { apiUrl, demoHeaders, demoProfile } from "../directory/DirectoryShell";
 import { downloadCsv } from "../utils/csv";
 import { defaultRoleFilterIds } from "../utils/defaultRoleFilters";
 import { compareRoleThenPerson } from "../utils/ordering";
+import {
+  average, entryStatus, isCalibrated, isFinal, levelKey, levelName, matchesRoleView, maturityLevels,
+  normalize, periodRoleEntries, periodStatusLabel, roleScore, scoreText,
+  type MaturityOption, type MaturityPeriod, type PeriodParticipant, type PeriodPopulation, type RoleResult, type RoleView, type TeamResult,
+} from "./maturityResults";
 
-type Option={id:string;label:string;status?:string;teamIds?:string[]};
-type TeamRow={id:string;teamId:string;team:string;program:string;period:string;periodId:string;score:number;level:string;evaluatedAt:string;comments:string|null};
-type RoleRow={id:string;person:string;personDni:string;roleId:string;role:string;teamId:string;teamIds:string[];team:string;period:string;periodId:string;score:number;selfAssessmentScore:number|null;calibratedScore:number|null;calibratedAt:string|null;legacyRecord:boolean;level:string;evaluatedAt:string};
-type Assignment={periodId:string;id:string;person:{names:string;dni:string};role:{id:string;name:string};team:{id:string;sourceId:string;program:{name:string}};status:{code:string;name:string}};
-type AcademyRole={id:string;name:string;type:string};
-type Tab="summary"|"teams"|"roles"|"history";
-type RoleView="ALL"|"MISSING"|"PENDING_CALIBRATION"|"CALIBRATED"|"SIGNIFICANT";
-const levels=["4. MAESTRO","3. OFICIAL","2. PRINCIPIANTE","1. POSTULANTE","SIN EVALUACIÓN"] as const;
-const maturityLevelOptions:Option[]=levels.map(level=>({id:level,label:level.includes(". ")?level.split(". ")[1]:"Sin evaluar"}));
-const norm=(value:string)=>value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
-const levelKey=(value?:string)=>{const text=norm(value??"");return levels.find(level=>text.includes(level.split(". ").at(-1)!))??"SIN EVALUACIÓN"};
-const scoreOf=(row:RoleRow)=>row.calibratedScore??row.selfAssessmentScore??row.score;
-const stateOf=(row?:RoleRow)=>!row?"MISSING":row.calibratedAt?"CALIBRATED":row.selfAssessmentScore!==null?"PENDING_CALIBRATION":row.legacyRecord?"HISTORICAL":"RECORDED";
+const tabs = [
+  ["summary", "Resumen"], ["teams", "Equipos"], ["roles", "Personas y roles"], ["history", "Historial"],
+] as const;
+type Tab = typeof tabs[number][0];
+const roleViews: [RoleView, string][] = [
+  ["ALL", "Todos"], ["MISSING", "Sin autoevaluación"], ["REVIEWS", "Evaluaciones asignadas pendientes"],
+  ["READY", "Pendientes de calibración"], ["CALIBRATED", "Calibrados"], ["SIGNIFICANT", "Ajuste significativo"],
+];
+const levels = maturityLevels;
+const maturityLevelOptions = levels.map(level => ({ id: level, label: levelName(level) }));
+const tableTeamHeaders = ["Equipo", "Programa", "Puntaje consolidado", "Nivel", "Estado"];
+const tableRoleHeaders = ["Persona", "Rol", "Equipos vinculados", "Puntaje", "Nivel", "Estado"];
+const historyHeaders = ["Tipo", "Entidad", "Rol / Programa", "Período", "Puntaje final", "Nivel", "Fecha", "Origen"];
+type Cell = string | { value: string; node: ReactNode };
+type Table = { headers: string[]; rows: { id: string; cells: Cell[] }[] };
 
-function CompactMaturityFilters({open,setOpen,search,setSearch,periodIds,setPeriodIds,teamIds,setTeamIds,roleIds,setRoleIds,levelIds,setLevelIds,roleOptions,options}:{open:boolean;setOpen:(value:boolean)=>void;search:string;setSearch:(value:string)=>void;periodIds:string[];setPeriodIds:(value:string[])=>void;teamIds:string[];setTeamIds:(value:string[])=>void;roleIds:string[];setRoleIds:(value:string[])=>void;levelIds:string[];setLevelIds:(value:string[])=>void;roleOptions:Option[];options:{teams:Option[];periods:Option[]}}){const label=(items:Option[],id:string)=>items.find(item=>item.id===id)?.label??id;const count=(search?1:0)+periodIds.length+teamIds.length+roleIds.length+levelIds.length;const clear=()=>{setSearch("");setPeriodIds([]);setTeamIds([]);setRoleIds([]);setLevelIds([])};return <div className="mt-5"><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={()=>setOpen(!open)} className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold"><SlidersHorizontal size={16}/>Filtros{count>0&&<span className="rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700">{count}</span>}</button>{count>0&&<><div className="flex flex-wrap gap-2">{search&&<MaturityChip label={`Búsqueda: ${search}`} clear={()=>setSearch("")}/>} {periodIds.map(id=><MaturityChip key={id} label={label(options.periods,id)} clear={()=>setPeriodIds(periodIds.filter(value=>value!==id))}/>)}{teamIds.map(id=><MaturityChip key={id} label={label(options.teams,id)} clear={()=>setTeamIds(teamIds.filter(value=>value!==id))}/>)}{roleIds.map(id=><MaturityChip key={id} label={label(roleOptions,id)} clear={()=>setRoleIds(roleIds.filter(value=>value!==id))}/>)}{levelIds.map(id=><MaturityChip key={id} label={label(maturityLevelOptions,id)} clear={()=>setLevelIds(levelIds.filter(value=>value!==id))}/>)}</div><button type="button" onClick={clear} className="text-sm font-bold text-red-700">Limpiar</button></>}</div>{open&&<div className="mt-4 grid gap-3 border-t pt-4 md:grid-cols-2 xl:grid-cols-5"><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Buscar persona, equipo o rol" className="control"/><MultiSelect label="Períodos" emptyLabel="Todos los períodos" value={periodIds} onChange={setPeriodIds} options={options.periods}/><MultiSelect label="Equipos" emptyLabel="Todos los equipos" value={teamIds} onChange={setTeamIds} options={options.teams}/><MultiSelect label="Roles" emptyLabel="Todos los roles" value={roleIds} onChange={setRoleIds} options={roleOptions}/><MultiSelect label="Niveles de madurez" emptyLabel="Todos los niveles" value={levelIds} onChange={setLevelIds} options={maturityLevelOptions}/></div>}</div>}
-function MaturityChip({label,clear}:{label:string;clear:()=>void}){return <span className="inline-flex max-w-[15rem] items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700"><span className="truncate">{label}</span><button type="button" onClick={clear} aria-label={`Quitar ${label}`} className="text-slate-500"><X size={13}/></button></span>}
+function badge(label: string, tone: "amber" | "green" | "blue" | "slate" = "slate") {
+  const tones = { amber: "bg-amber-50 text-amber-950", green: "bg-emerald-50 text-emerald-900", blue: "bg-sky-50 text-sky-900", slate: "bg-slate-100 text-slate-700" };
+  return { value: label, node: <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${tones[tone]}`}>{label}</span> };
+}
 
-export function TeamMaturityPage(){
- const isAdministrator=demoProfile==="ADMIN"||demoProfile==="SYSTEM";
- const query=new URLSearchParams(location.search),split=(key:string)=>query.get(key)?.split(",").filter(Boolean)??[];
- const roleDefaultsInitialized=useRef(query.has("roles"));
- const[options,setOptions]=useState<{teams:Option[];periods:Option[]}>({teams:[],periods:[]});
- const[teams,setTeams]=useState<TeamRow[]>([]),[roles,setRoles]=useState<RoleRow[]>([]),[assignments,setAssignments]=useState<Assignment[]>([]),[academyRoles,setAcademyRoles]=useState<AcademyRole[]>([]);
- const[periodIds,setPeriodIds]=useState<string[]>(split("periods")),[teamIds,setTeamIds]=useState<string[]>(split("teams")),[roleIds,setRoleIds]=useState<string[]>(split("roles")),[levelIds,setLevelIds]=useState<string[]>(split("levels")),[search,setSearch]=useState(query.get("q")??""),[tab,setTab]=useState<Tab>((query.get("tab") as Tab)||"summary"),[filtersOpen,setFiltersOpen]=useState(Boolean(query.get("q")||query.get("periods")||query.get("teams")||query.get("roles")||query.get("levels")));
- const[roleView,setRoleView]=useState<RoleView>("ALL");
- const[message,setMessage]=useState(""),[showForm,setShowForm]=useState(false),[teamId,setTeamId]=useState(""),[score,setScore]=useState(""),[comments,setComments]=useState("");
+function dateText(value: string) {
+  const [year, month, day] = value.slice(0, 10).split("-");
+  return `${day}/${month}/${year}`;
+}
 
- async function load(){
-  const[h,o,r]=await Promise.all([
-   fetch(`${apiUrl}/api/maturity/overview/history`,{headers:demoHeaders}),
-   fetch(`${apiUrl}/api/maturity/overview/options`,{headers:demoHeaders}),
-   fetch(`${apiUrl}/api/academy/roles`,{headers:demoHeaders}),
-  ]);
-  if(!h.ok||!o.ok){setMessage("No se pudo cargar la vista de madurez.");return}
-  const history=await h.json() as {teams:TeamRow[];roles:RoleRow[];eligibility:Assignment[]};
-  const nextOptions=await o.json() as {teams:Option[];periods:Option[]};
-  setTeams(history.teams);setRoles(history.roles);setAssignments(history.eligibility);setOptions(nextOptions);
-  if(r.ok)setAcademyRoles(await r.json());
-  setPeriodIds(current=>current.length?current:(nextOptions.periods[0]?[nextOptions.periods[0].id]:[]));
- }
- useEffect(()=>{void load()},[]);
- useEffect(()=>{const next=new URLSearchParams();if(search)next.set("q",search);if(periodIds.length)next.set("periods",periodIds.join(","));if(teamIds.length)next.set("teams",teamIds.join(","));if(roleIds.length)next.set("roles",roleIds.join(","));if(levelIds.length)next.set("levels",levelIds.join(","));if(tab!=="summary")next.set("tab",tab);history.replaceState(null,"",`${location.pathname}${next.size?`?${next}`:""}`)},[search,periodIds,teamIds,roleIds,levelIds,tab]);
+type Filters = { search: string; teamIds: string[]; roleIds: string[]; levelIds: string[] };
+const emptyFilters: Filters = { search: "", teamIds: [], roleIds: [], levelIds: [] };
 
- const selectedPeriods=periodIds.length?periodIds:options.periods.map(item=>item.id);
- const matchesLevel=(value?:string)=>levelIds.length===0||levelIds.includes(levelKey(value));
- const roleOptions=useMemo(()=>academyRoles.map(item=>({id:item.id,label:item.name})).sort((a,b)=>a.label.localeCompare(b.label,"es")),[academyRoles]);
- useEffect(()=>{if(roleDefaultsInitialized.current||roleOptions.length===0)return;roleDefaultsInitialized.current=true;setRoleIds(defaultRoleFilterIds(roleOptions,item=>item.id,item=>item.label))},[roleOptions]);
- const filteredTeams=useMemo(()=>teams.filter(item=>selectedPeriods.includes(item.periodId)&&(teamIds.length===0||teamIds.includes(item.teamId))&&matchesLevel(item.level)&&(!search||norm(`${item.team} ${item.program}`).includes(norm(search)))),[teams,selectedPeriods,teamIds,levelIds,search]);
- const filteredRoles=useMemo(()=>roles.filter(item=>selectedPeriods.includes(item.periodId)&&(teamIds.length===0||item.teamIds.some(id=>teamIds.includes(id)))&&(roleIds.length===0||roleIds.includes(item.roleId))&&matchesLevel(item.level)&&(!search||norm(`${item.person} ${item.role} ${item.team}`).includes(norm(search)))).sort(compareRoleThenPerson(item=>item.role,item=>item.person)),[roles,selectedPeriods,teamIds,roleIds,levelIds,search]);
- const visibleAssignments=useMemo(()=>{const matching=assignments.filter(item=>{const evaluation=roles.find(row=>row.periodId===periodIds[0]&&row.personDni===item.person.dni&&row.roleId===item.role.id);return item.periodId===periodIds[0]&&(teamIds.length===0||teamIds.includes(item.team.id))&&(roleIds.length===0||roleIds.includes(item.role.id))&&matchesLevel(evaluation?.level)&&(!search||norm(`${item.person.names} ${item.person.dni} ${item.role.name} ${item.team.sourceId} ${item.team.program.name}`).includes(norm(search)))});return[...new Map(matching.map(item=>[`${item.person.dni}|${item.role.id}`,item])).values()].sort(compareRoleThenPerson(item=>item.role.name,item=>item.person.names))},[assignments,roles,periodIds,teamIds,roleIds,levelIds,search]);
- const visibleTeamOptions=useMemo(()=>{const periodTeamIds=options.periods.find(item=>item.id===periodIds[0])?.teamIds;return options.teams.filter(item=>{const evaluation=teams.find(row=>row.periodId===periodIds[0]&&row.teamId===item.id);return(!periodTeamIds||periodTeamIds.includes(item.id))&&(teamIds.length===0||teamIds.includes(item.id))&&matchesLevel(evaluation?.level)&&(!search||norm(item.label).includes(norm(search)))})},[options.teams,options.periods,teams,periodIds,teamIds,levelIds,search]);
- const currentPeriod=options.periods.find(item=>item.id===periodIds[0]);
- const currentRoleRows=filteredRoles.filter(item=>item.periodId===periodIds[0]);
- const currentTeamRows=filteredTeams.filter(item=>item.periodId===periodIds[0]);
- const coverage=visibleAssignments.length?Math.round(currentRoleRows.length/visibleAssignments.length*100):0;
- const roleAverage=currentRoleRows.length?currentRoleRows.reduce((sum,item)=>sum+scoreOf(item),0)/currentRoleRows.length:0;
- const teamAverage=currentTeamRows.length?currentTeamRows.reduce((sum,item)=>sum+item.score,0)/currentTeamRows.length:0;
- const pendingRoles=Math.max(0,visibleAssignments.length-currentRoleRows.length);
- const pendingTeams=Math.max(0,visibleTeamOptions.length-currentTeamRows.length);
- const pendingCalibrationRows=currentRoleRows.filter(item=>stateOf(item)==="PENDING_CALIBRATION");
- const calibratedRows=currentRoleRows.filter(item=>stateOf(item)==="CALIBRATED");
- const significantAdjustmentRows=calibratedRows.filter(item=>item.selfAssessmentScore!==null&&item.calibratedScore!==null&&Math.abs(item.calibratedScore-item.selfAssessmentScore)>0.25);
- const roleTypes=useMemo(()=>new Map(academyRoles.map(item=>[item.name,item.type||"Sin tipo"])),[academyRoles]);
- const roleMatrix=useMemo(()=>{
-  const map=new Map<string,Record<string,number>>();
-  visibleAssignments.forEach(item=>{const key=`${roleTypes.get(item.role.name)??"Sin tipo"}|${item.role.name}`;if(!map.has(key))map.set(key,Object.fromEntries(levels.map(level=>[level,0])));const evaluation=currentRoleRows.find(row=>row.personDni===item.person.dni&&row.roleId===item.role.id);map.get(key)![levelKey(evaluation?.level)]++});
-  return [...map].map(([key,counts])=>{const[type,role]=key.split("|");return{type,role,counts,total:Object.values(counts).reduce((a,b)=>a+b,0)}}).sort((a,b)=>a.type.localeCompare(b.type)||a.role.localeCompare(b.role));
- },[visibleAssignments,currentRoleRows,roleTypes]);
- const chartPeriods=useMemo(()=>options.periods.slice(0,4).reverse(),[options.periods]);
- const roleDistributionHistory=useMemo(()=>chartPeriods.map(period=>{const periodRows=roles.filter(item=>item.periodId===period.id&&(teamIds.length===0||item.teamIds.some(id=>teamIds.includes(id)))&&(roleIds.length===0||roleIds.includes(item.roleId))&&matchesLevel(item.level)&&(!search||norm(`${item.person} ${item.role} ${item.team}`).includes(norm(search))));const uniqueRows=[...new Map(periodRows.map(item=>[`${item.personDni}|${item.roleId}`,item])).values()];return{periodId:period.id,label:period.label,total:uniqueRows.length,levels:levels.slice(0,4).map(level=>{const count=uniqueRows.filter(row=>levelKey(row.level)===level).length;return{level,count,percent:uniqueRows.length?count/uniqueRows.length*100:0}})}}),[chartPeriods,roles,teamIds,roleIds,levelIds,search]);
- const teamTrend=useMemo(()=>chartPeriods.map(period=>{const periodRows=teams.filter(item=>item.periodId===period.id&&(teamIds.length===0||teamIds.includes(item.teamId))&&matchesLevel(item.level)&&(!search||norm(`${item.team} ${item.program}`).includes(norm(search))));const uniqueRows=[...new Map(periodRows.map(item=>[item.teamId,item])).values()];return{periodId:period.id,label:period.label,count:uniqueRows.length,score:uniqueRows.length?uniqueRows.reduce((sum,item)=>sum+item.score,0)/uniqueRows.length:null}}),[chartPeriods,teams,teamIds,levelIds,search]);
- const currentRoleDistribution=roleDistributionHistory.at(-1);
- const latestTeamPeriodId=chartPeriods.at(-1)?.id;
- const latestTeamRows=teams.filter(item=>item.periodId===latestTeamPeriodId&&(teamIds.length===0||teamIds.includes(item.teamId))&&matchesLevel(item.level)&&(!search||norm(`${item.team} ${item.program}`).includes(norm(search))));
- const currentTeamDistribution=levels.slice(0,4).map(level=>({level,count:latestTeamRows.filter(row=>levelKey(row.level)===level).length}));
- const attention=[
-  ...visibleAssignments.filter(item=>!currentRoleRows.some(row=>row.personDni===item.person.dni&&row.roleId===item.role.id)).map(item=>({entity:item.person.names,type:"Persona / Rol",detail:item.role.name,reason:"Sin autoevaluación",tone:"danger" as const,action:()=>{setRoleView("MISSING");setTab("roles")}})),
-  ...pendingCalibrationRows.map(item=>({entity:item.person,type:"Persona / Rol",detail:item.role,reason:"Pendiente de calibración",tone:"warning" as const,href:`/madurez/calibracion?id=${item.id}`})),
-  ...significantAdjustmentRows.map(item=>({entity:item.person,type:"Persona / Rol",detail:`${item.role} · ${item.selfAssessmentScore?.toFixed(2)} → ${item.calibratedScore?.toFixed(2)}`,reason:"Ajuste mayor a ±0.25",tone:"warning" as const,href:`/madurez/calibracion?id=${item.id}`})),
-  ...visibleTeamOptions.filter(option=>!currentTeamRows.some(row=>row.teamId===option.id)).map(option=>({entity:option.label,type:"Equipo",detail:"Sin resultado consolidado",reason:"Sin evaluación",tone:"danger" as const,action:()=>setTab("teams")})),
- ];
- const roleTableAssignments=visibleAssignments.filter(item=>{const row=currentRoleRows.find(current=>current.personDni===item.person.dni&&current.roleId===item.role.id),state=stateOf(row);if(roleView==="ALL")return true;if(roleView==="MISSING")return state==="MISSING";if(roleView==="PENDING_CALIBRATION")return state==="PENDING_CALIBRATION";if(roleView==="CALIBRATED")return state==="CALIBRATED";return Boolean(row&&significantAdjustmentRows.some(current=>current.id===row.id))});
+function CompactMaturityFilters({ open, setOpen, filters, setFilters, roleOptions, teams }: {
+  open: boolean; setOpen: (value: boolean) => void; filters: Filters; setFilters: (value: Filters) => void;
+  roleOptions: MaturityOption[]; teams: MaturityOption[];
+}) {
+  const { search, teamIds, roleIds, levelIds } = filters;
+  const count = Number(Boolean(search)) + teamIds.length + roleIds.length + levelIds.length;
+  function chips(ids: string[], options: MaturityOption[], key: "teamIds" | "roleIds" | "levelIds") {
+    return ids.map(id => <MaturityChip key={id} label={options.find(option => option.id === id)?.label ?? id}
+      clear={() => setFilters({ ...filters, [key]: ids.filter(item => item !== id) })}/>);
+  }
+  return <div className="mt-4 border-t border-slate-200 pt-4">
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" aria-expanded={open} aria-controls="maturity-result-filters" onClick={() => setOpen(!open)}
+        className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold">
+        <SlidersHorizontal size={16}/>Filtros {count > 0 && <span className="rounded-full bg-red-50 px-2 py-0.5 text-xs text-red-700">{count}</span>}
+      </button>
+      {search && <MaturityChip label={`Búsqueda · ${search}`} clear={() => setFilters({ ...filters, search: "" })}/>}
+      {chips(teamIds, teams, "teamIds")}{chips(roleIds, roleOptions, "roleIds")}{chips(levelIds, maturityLevelOptions, "levelIds")}
+      {count > 0 && <button type="button" onClick={() => setFilters(emptyFilters)} className="text-sm font-bold text-red-700">Limpiar filtros</button>}
+    </div>
+    {open && <div id="maturity-result-filters" className="mt-4 grid min-w-0 gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <label className="text-sm font-semibold">Buscar<input value={search} onChange={event => setFilters({ ...filters, search: event.target.value })}
+        placeholder="Persona, equipo o rol" className="control mt-1 block w-full"/></label>
+      <MultiSelect label="Equipos" emptyLabel="Todos los equipos" value={teamIds} onChange={value => setFilters({ ...filters, teamIds: value })} options={teams}/>
+      <MultiSelect label="Roles" emptyLabel="Todos los roles" value={roleIds} onChange={value => setFilters({ ...filters, roleIds: value })} options={roleOptions}/>
+      <MultiSelect label="Niveles de madurez" emptyLabel="Todos los niveles" value={levelIds} onChange={value => setFilters({ ...filters, levelIds: value })} options={maturityLevelOptions}/>
+    </div>}
+  </div>;
+}
 
- async function save(){if(!teamId||!periodIds[0]||score==="")return;const response=await fetch(`${apiUrl}/api/maturity/admin/team-maturities`,{method:"POST",headers:{...demoHeaders,"Content-Type":"application/json"},body:JSON.stringify({teamId,periodId:periodIds[0],score:Number(score),comments})});const body=await response.json().catch(()=>({}));if(!response.ok){setMessage(body.message??"No se pudo guardar la madurez.");return}setMessage("Madurez del equipo registrada.");setShowForm(false);setTeamId("");setScore("");setComments("");await load()}
- function exportRows(){downloadCsv("madurez.csv",["Tipo","Entidad","Rol/Programa","Equipos vinculados","Periodo","Puntaje","Nivel"],[...filteredTeams.map(x=>["Equipo",x.team,x.program,x.team,x.period,x.score,x.level]),...filteredRoles.map(x=>["Persona / Rol",x.person,x.role,x.team,x.period,scoreOf(x),x.level])])}
+function MaturityChip({ label, clear }: { label: string; clear: () => void }) {
+  return <span className="inline-flex max-w-[15rem] items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+    <span className="truncate" title={label}>{label}</span><button type="button" onClick={clear} aria-label={`Quitar ${label}`} className="shrink-0 text-slate-600"><X size={13}/></button>
+  </span>;
+}
 
- return <main className="min-h-screen bg-[#f6f7f9] text-slate-800"><div className="mx-auto max-w-[1480px] px-5 py-7">
-  <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-   <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-bold">Vista ejecutiva de madurez</p><p className="mt-1 text-xs text-slate-400">Cobertura, evolución, brechas y registros históricos en una sola vista.</p></div><div className="flex gap-2"><button onClick={exportRows} className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold">Exportar</button>{isAdministrator&&<button onClick={()=>setShowForm(value=>!value)} className="brand-action rounded-xl px-4 py-2 text-sm font-semibold">Consolidar madurez de equipo</button>}</div></div>
-   <CompactMaturityFilters open={filtersOpen} setOpen={setFiltersOpen} search={search} setSearch={setSearch} periodIds={periodIds} setPeriodIds={setPeriodIds} teamIds={teamIds} setTeamIds={setTeamIds} roleIds={roleIds} setRoleIds={setRoleIds} levelIds={levelIds} setLevelIds={setLevelIds} roleOptions={roleOptions} options={options}/>
-   {isAdministrator&&showForm&&<div className="mt-4 grid gap-3 rounded-xl bg-slate-50 p-4 md:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_180px_minmax(0,1fr)_auto]"><select value={teamId} onChange={e=>setTeamId(e.target.value)} className="rounded-xl border bg-white px-3 py-2"><option value="">Selecciona equipo</option>{options.teams.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select><input type="number" min="0" max="2" step=".01" value={score} onChange={e=>setScore(e.target.value)} placeholder="Puntaje 0 a 2" className="rounded-xl border px-3 py-2"/><input value={comments} onChange={e=>setComments(e.target.value)} placeholder="Comentarios" className="rounded-xl border px-3 py-2"/><button disabled={!teamId||!periodIds[0]||score===""} onClick={()=>void save()} className="rounded-xl bg-cyan-400 px-4 py-2 font-bold disabled:opacity-40">Guardar</button></div>}
-  </section>
-  {message&&<p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm font-semibold">{message}</p>}
-  <nav className="mt-5 flex gap-1 overflow-x-auto border-b border-slate-200">{([["summary","Resumen"],["teams","Equipos"],["roles","Personas y roles"],["history","Historial"]] as [Tab,string][]).map(([id,label])=><button key={id} onClick={()=>setTab(id)} className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold ${tab===id?"border-slate-900 text-slate-900":"border-transparent text-slate-400"}`}>{label}</button>)}</nav>
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${apiUrl}/api/${path}`, { headers: demoHeaders, signal });
+  if (!response.ok) throw new Error("No se pudo cargar la información de madurez.");
+  return response.json() as Promise<T>;
+}
 
-  {tab==="summary"&&<div className="mt-6 space-y-5">
-   <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><Kpi icon={<CheckCircle2/>} label="Cobertura de autoevaluación" value={`${coverage}%`} detail={`${currentRoleRows.length} de ${visibleAssignments.length} persona–rol con resultado`} onClick={()=>{setRoleView("ALL");setTab("roles")}}/><Kpi icon={<UserRound/>} label="Puntaje promedio de roles" value={roleAverage.toFixed(2)} detail={`Calculado sobre ${currentRoleRows.length} resultados`} onClick={()=>{setRoleView("ALL");setTab("roles")}}/><Kpi icon={<AlertTriangle/>} label="Sin autoevaluación" value={pendingRoles} detail="Personas y roles que aún no tienen resultado" alert={pendingRoles>0} onClick={()=>{setRoleView("MISSING");setTab("roles")}}/><Kpi icon={<Trophy/>} label="Pendientes de calibración" value={pendingCalibrationRows.length} detail={`${calibratedRows.length} calibraciones finales registradas`} alert={pendingCalibrationRows.length>0} onClick={()=>{setRoleView("PENDING_CALIBRATION");setTab("roles")}}/></section>
-   <Card title="Requieren atención" subtitle="Casos accionables del período y filtros seleccionados." extra={`${attention.length} casos`}><div className="divide-y">{attention.slice(0,20).map((item,index)=><article key={`${item.type}-${item.entity}-${index}`} className="flex flex-col gap-3 p-5 md:flex-row md:items-center md:justify-between"><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-wide text-slate-400">{item.type}</p><h3 className="mt-1 font-semibold">{item.entity}</h3><p className="mt-1 text-sm text-slate-500">{item.detail}</p></div><div className="flex shrink-0 items-center gap-3"><span className={`rounded-full px-3 py-1 text-xs font-bold ${item.tone==="danger"?"bg-rose-100 text-rose-800":"bg-amber-100 text-amber-900"}`}>{item.reason}</span>{"href" in item?<a href={item.href} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">Revisar</a>:<button type="button" onClick={item.action} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold">Ver detalle</button>}</div></article>)}{attention.length===0&&<div className="p-8 text-center"><CheckCircle2 className="mx-auto text-emerald-600"/><p className="mt-2 font-semibold">No hay casos que requieran atención.</p></div>}</div></Card>
-   <Card title="Nivel de madurez: número de roles" subtitle="Universo de asignaciones activas según los filtros seleccionados." extra={currentPeriod?.label}><div className="divide-y md:hidden">{roleMatrix.map(row=><article key={`${row.type}-${row.role}`} className="p-5"><p className="text-xs font-bold uppercase text-slate-400">{row.type}</p><h3 className="mt-1 font-bold">{row.role}</h3><dl className="mt-4 grid grid-cols-2 gap-3">{levels.map(level=><div key={level}><dt className="text-xs font-semibold text-slate-500">{level}</dt><dd className="mt-1"><Count value={row.counts[level]}/></dd></div>)}<div><dt className="text-xs font-semibold text-slate-500">Total</dt><dd className="mt-1 font-bold">{row.total}</dd></div></dl></article>)}</div><div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[850px] text-left text-sm"><thead><tr><th className="p-4">Tipo</th><th>Rol</th>{levels.map(x=><th key={x} className="text-center">{x}</th>)}<th className="text-center">Total</th></tr></thead><tbody>{roleMatrix.map(row=><tr key={`${row.type}-${row.role}`} className="border-t"><td className="p-4 text-slate-500">{row.type}</td><td className="font-semibold">{row.role}</td>{levels.map(level=><td key={level} className="text-center"><Count value={row.counts[level]}/></td>)}<td className="text-center font-bold">{row.total}</td></tr>)}</tbody></table></div></Card>
-   <section className="grid gap-5 2xl:grid-cols-2"><RoleMaturityEvolution data={roleDistributionHistory} current={currentRoleDistribution} total={visibleAssignments.length}/><TeamMaturityEvolution data={teamTrend} distribution={currentTeamDistribution} evaluated={latestTeamRows.length} total={visibleTeamOptions.length}/></section>
-   <p className="flex items-start gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500"><span aria-hidden="true" className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border border-red-500 text-[10px] font-bold text-red-600">i</span>Los registros sin evaluación se muestran como cobertura y no forman parte de la distribución porcentual.</p>
-  </div>}
-  {tab==="teams"&&<Card title="Madurez actual por equipo" subtitle="Situación del período seleccionado." extra={`${currentTeamRows.length} evaluados · Promedio ${teamAverage.toFixed(2)}`}><DataTable headers={["Equipo","Programa","Índice","Nivel","Estado"]} rows={visibleTeamOptions.map(option=>{const row=currentTeamRows.find(item=>item.teamId===option.id);return[option.label,row?.program??"—",row?.score.toFixed(2)??"—",row?.level??"—",<Status state={row?"RECORDED":"MISSING"}/>]})}/></Card>}
-  {tab==="roles"&&<><div className="mt-5 flex flex-wrap gap-2" aria-label="Filtrar por estado del resultado">{([['ALL','Todos'],['MISSING','Sin autoevaluación'],['PENDING_CALIBRATION','Pendientes de calibración'],['CALIBRATED','Calibrados'],['SIGNIFICANT','Ajuste significativo']] as [RoleView,string][]).map(([id,label])=><button type="button" key={id} onClick={()=>setRoleView(id)} className={`rounded-full px-4 py-2 text-sm font-semibold ${roleView===id?"bg-slate-950 text-white":"bg-white text-slate-600"}`}>{label}</button>)}</div><Card title="Madurez actual por persona y rol" subtitle="Cada fila corresponde a una persona y rol; los equipos se muestran únicamente como contexto." extra={`${roleTableAssignments.length} registros`}><DataTable headers={["Trabajador","Rol","Equipos vinculados","Puntaje","Nivel","Estado","Acción"]} rows={roleTableAssignments.map(item=>{const row=currentRoleRows.find(x=>x.personDni===item.person.dni&&x.roleId===item.role.id),state=stateOf(row);return[<span><b>{item.person.names}</b><small className="block text-slate-400">DNI: {item.person.dni}</small></span>,item.role.name,row?row.team:`${item.team.sourceId} · ${item.team.program.name}`,row?scoreOf(row).toFixed(2):"—",row?.level??"—",<Status state={state}/>,row?<a href={`/madurez/calibracion?id=${row.id}`} className="font-bold text-emerald-700">{state==="PENDING_CALIBRATION"?"Calibrar":"Ver detalle"}</a>:"—"]})}/></Card></>}
-  {tab==="history"&&<Card title="Historial de madurez" subtitle="Resultados registrados en todos los períodos seleccionados."><DataTable headers={["Tipo","Entidad","Rol / Programa","Período","Índice","Nivel","Fecha"]} rows={[...filteredRoles.map(x=>["Persona / Rol",x.person,`${x.role} · ${x.team}`,x.period,scoreOf(x).toFixed(2),x.level,x.evaluatedAt]),...filteredTeams.map(x=>["Equipo",x.team,x.program,x.period,x.score.toFixed(2),x.level,x.evaluatedAt])]}/></Card>}
- </div></main>
+function ResultsTable({ table }: { table: Table }) {
+  if (!table.rows.length) return <div className="p-4"><EmptyState title="Sin resultados para esta vista" detail="Cambia el período o los filtros para ampliar la consulta."/></div>;
+  return <>
+    <div className="divide-y md:hidden">
+      {table.rows.map(row => <article key={row.id} className="p-4"><dl className="grid grid-cols-2 gap-3">
+        {row.cells.map((cell, index) => <div key={table.headers[index]} className={index < 2 ? "col-span-2 min-w-0" : "min-w-0"}>
+          <dt className="text-xs font-bold text-slate-600">{table.headers[index]}</dt>
+          <dd className="mt-1 text-sm [overflow-wrap:anywhere]">{typeof cell === "string" ? cell : cell.node}</dd>
+        </div>)}
+      </dl></article>)}
+    </div>
+    <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[730px] text-left text-sm">
+      <thead><tr>{table.headers.map(header => <th key={header} scope="col" className="px-4 py-3">{header}</th>)}</tr></thead>
+      <tbody>{table.rows.map(row => <tr key={row.id} className="border-t">{row.cells.map((cell, index) =>
+        <td key={table.headers[index]} className="px-4 py-3 [overflow-wrap:anywhere]">{typeof cell === "string" ? cell : cell.node}</td>)}</tr>)}</tbody>
+    </table></div>
+  </>;
+}
+
+function TeamConsolidation({ period, teams, onSaved }: {
+  period: MaturityPeriod; teams: MaturityOption[]; onSaved: (result: TeamResult) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [teamId, setTeamId] = useState("");
+  const [score, setScore] = useState("");
+  const [comments, setComments] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const valid = teamId && score.trim() && Number(score) >= 0 && Number(score) <= 2;
+
+  async function save() {
+    if (!valid || busy) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch(`${apiUrl}/api/maturity/admin/team-maturities`, {
+        method: "POST", headers: { ...demoHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ teamId, periodId: period.id, score: Number(score), comments }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message ?? "No se pudo guardar la madurez del equipo.");
+      setOpen(false); setTeamId(""); setScore(""); setComments("");
+      setMessage("Madurez del equipo guardada.");
+      onSaved({
+        id: body.id, teamId: body.teamId, team: body.team.sourceId, program: body.team.name,
+        period: body.period.name, periodId: body.periodId, score: Number(body.score), level: body.level.name,
+        evaluatedAt: body.evaluatedAt, comments: body.comments,
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo guardar la madurez del equipo.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="space-y-3">
+    <button type="button" aria-expanded={open} onClick={() => { setOpen(!open); setError(""); setMessage(""); }}
+      className="brand-action rounded-lg px-4 py-2 text-sm font-bold">Consolidar madurez de equipo</button>
+    {message && <p role="status" className="text-sm font-semibold text-emerald-900">{message}</p>}
+    {open && <form onSubmit={event => { event.preventDefault(); void save(); }} className="space-y-3 rounded-xl border bg-white p-4">
+      <p className="text-sm font-semibold [overflow-wrap:anywhere]">Período · {period.label}</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="text-sm font-semibold">Equipo<select value={teamId} onChange={event => setTeamId(event.target.value)} className="control mt-1 block w-full">
+          <option value="">Selecciona equipo</option>{teams.map(team => <option key={team.id} value={team.id}>{team.label}</option>)}
+        </select></label>
+        <label className="text-sm font-semibold">Puntaje de 0 a 2<input type="number" min="0" max="2" step=".01" value={score} onChange={event => setScore(event.target.value)} className="control mt-1 block w-full"/></label>
+        <label className="text-sm font-semibold sm:col-span-2">Comentarios (opcional)<textarea value={comments} onChange={event => setComments(event.target.value)} rows={2} className="control mt-1 block w-full"/></label>
+      </div>
+      {error && <p role="alert" className="text-sm font-semibold text-rose-800">{error}</p>}
+      <button type="submit" disabled={!valid || busy} className="brand-action rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-40">{busy ? "Guardando…" : "Guardar consolidación"}</button>
+    </form>}
+  </div>;
+}
+
+
+export function TeamMaturityPage() {
+  const isAdministrator = demoProfile === "ADMIN" || demoProfile === "SYSTEM";
+  const query = new URLSearchParams(location.search);
+  const split = (key: string) => query.get(key)?.split(",").filter(Boolean) ?? [];
+  const [tab, setTab] = useState<Tab>(() => tabs.find(([id]) => id === query.get("tab"))?.[0] ?? "summary");
+  const [roleView, setRoleView] = useState<RoleView>(() => roleViews.find(([id]) => id === query.get("estado"))?.[0] ?? "ALL");
+  const [periodIds, setPeriodIds] = useState<string[]>(() => split("periods"));
+  const [filters, setFilters] = useState<Filters>(() => ({ search: query.get("q") ?? "", teamIds: split("teams"), roleIds: split("roles"), levelIds: split("levels") }));
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [options, setOptions] = useState<{ teams: MaturityOption[]; periods: MaturityPeriod[] }>({ teams: [], periods: [] });
+  const [teams, setTeams] = useState<TeamResult[]>([]);
+  const [roles, setRoles] = useState<RoleResult[]>([]);
+  const [roleOptions, setRoleOptions] = useState<MaturityOption[]>([]);
+  const [types, setTypes] = useState<Map<string, string>>(() => new Map());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [population, setPopulation] = useState<{ periodId: string; result: PeriodPopulation } | null>(null);
+  const [populationError, setPopulationError] = useState("");
+  const [populationRevision, setPopulationRevision] = useState(0);
+  const defaultsApplied = useRef(query.has("roles"));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    const signal = controller.signal;
+    Promise.all([
+      getJson<{ teams: TeamResult[]; roles: RoleResult[] }>("maturity/overview/history", signal),
+      getJson<{ teams: MaturityOption[]; periods: MaturityPeriod[] }>("maturity/overview/options", signal),
+      getJson<{ id: string; name: string; type: string }[]>("academy/roles", signal).catch(() => []),
+    ]).then(([history, next, academy]) => {
+      if (signal.aborted) return;
+      setTeams(history.teams);
+      setRoles(history.roles);
+      setOptions(next);
+      setTypes(new Map(academy.map(role => [role.id, role.type || "Sin tipo"])));
+      const available = new Map(academy.map(role => [role.id, { id: role.id, label: role.name }]));
+      for (const row of history.roles) if (!available.has(row.roleId)) available.set(row.roleId, { id: row.roleId, label: row.role });
+      const items = [...available.values()].sort((a, b) => a.label.localeCompare(b.label, "es"));
+      setRoleOptions(items);
+      if (!defaultsApplied.current && items.length) {
+        defaultsApplied.current = true;
+        setFilters(current => ({ ...current, roleIds: defaultRoleFilterIds(items, item => item.id, item => item.label) }));
+      }
+    }).catch((cause: Error) => { if (!signal.aborted) setError(cause.message); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [revision]);
+
+  const selectedPeriods = options.periods.filter(period => periodIds.includes(period.id));
+  const currentPeriod = options.periods.find(period => period.id === periodIds[0])
+    ?? options.periods.find(period => period.active && (period.status === "AUTOEVALUACION" || period.status === "CALIBRACION"))
+    ?? options.periods.find(period => period.status === "CERRADO")
+    ?? options.periods[0];
+  const currentId = currentPeriod?.id;
+  const needsPopulation = tab === "summary" || tab === "roles";
+
+  useEffect(() => {
+    if (!needsPopulation || !currentId) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    setPopulationError("");
+    getJson<PeriodPopulation>(`maturity/overview/population?periodId=${encodeURIComponent(currentId)}`, signal).then(result => {
+      if (!signal.aborted) setPopulation({ periodId: currentId, result });
+    }).catch((cause: Error) => { if (!signal.aborted) setPopulationError(cause.message); });
+    return () => controller.abort();
+  }, [currentId, needsPopulation, populationRevision]);
+
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (filters.search) next.set("q", filters.search);
+    if (periodIds.length) next.set("periods", periodIds.join(","));
+    if (filters.teamIds.length) next.set("teams", filters.teamIds.join(","));
+    if (filters.roleIds.length || defaultsApplied.current) next.set("roles", filters.roleIds.join(","));
+    if (filters.levelIds.length) next.set("levels", filters.levelIds.join(","));
+    if (tab !== "summary") next.set("tab", tab);
+    if (tab === "roles" && roleView !== "ALL") next.set("estado", roleView);
+    history.replaceState(null, "", `${location.pathname}${next.size ? `?${next}` : ""}`);
+  }, [filters, periodIds, tab, roleView]);
+
+  const activePopulation = population?.periodId === currentId ? population?.result : undefined;
+  const term = normalize(filters.search);
+  const teamMatches = (ids: string[]) => !filters.teamIds.length || ids.some(id => filters.teamIds.includes(id));
+  const matchesLevel = (value?: string) => !filters.levelIds.length || filters.levelIds.includes(levelKey(value));
+  const matchesRole = (entry: PeriodParticipant, level?: string) =>
+    teamMatches(entry.teamIds) && (!filters.roleIds.length || filters.roleIds.includes(entry.roleId)) && matchesLevel(level) &&
+    normalize(`${entry.person} ${entry.personDni} ${entry.role} ${entry.team}`).includes(term);
+  const matchingTeams = teams.filter(item => teamMatches([item.teamId]) && matchesLevel(item.level) && normalize(`${item.team} ${item.program}`).includes(term));
+  const rolesInPeriod = roles.filter(item => item.periodId === currentId);
+  const entries = periodRoleEntries(activePopulation?.cases ?? [], rolesInPeriod).filter(entry => matchesRole(entry, entry.result?.level))
+    .sort(compareRoleThenPerson(item => item.role, item => item.person));
+  const visibleEntries = entries.filter(entry => matchesRoleView(entry, roleView));
+  const scopedCaseKeys = new Set(activePopulation?.cases.map(item => item.personId + ":" + item.roleId));
+  const roster = entries.filter(item => scopedCaseKeys.has(item.personId + ":" + item.roleId));
+  const knownRoster = Boolean(activePopulation && activePopulation.roster !== "UNAVAILABLE");
+  const sent = roster.filter(item => item.selfSubmitted).length;
+  const pending = roster.length - sent;
+  const assignedPending = entries.reduce((total, item) => total + item.reviewersPending, 0);
+  const affected = entries.filter(item => item.reviewersPending > 0).length;
+  const ready = entries.filter(item => matchesRoleView(item, "READY")).length;
+  const calibrated = entries.filter(item => isCalibrated(item.result));
+  const officialAverage = average(calibrated.flatMap(item => item.result?.calibratedScore ?? []));
+
+  const sourceDescription = activePopulation?.roster === "PARTIAL"
+    ? "Padrón parcial · cobertura de los casos fijados al abrir el período."
+    : knownRoster ? "Padrón fijado al abrir el período." : "Este período no conserva un padrón que permita calcular la cobertura.";
+  const metrics = [
+    { label: "Cobertura de autoevaluación", value: knownRoster && roster.length ? `${Math.round(sent / roster.length * 100)}%` : "—",
+      detail: knownRoster ? `${sent} de ${roster.length} casos del padrón filtrado` : "Padrón del período no disponible", icon: <CheckCircle2/>, view: "ALL" },
+    { label: "Autoevaluaciones pendientes", value: knownRoster ? pending : "—",
+      detail: knownRoster ? "Casos del padrón sin autoevaluación enviada" : "Padrón del período no disponible", icon: <UserRound/>, view: "MISSING" },
+    { label: "Evaluaciones asignadas pendientes", value: assignedPending,
+      detail: `${affected} ${affected === 1 ? "caso con evaluaciones por enviar" : "casos con evaluaciones por enviar"}`, icon: <ClipboardList/>, view: "REVIEWS" },
+    { label: "Pendientes de calibración", value: ready, detail: "Autoevaluación y evaluaciones asignadas completas", icon: <AlertTriangle/>, view: "READY" },
+    { label: "Promedio oficial", value: scoreText(officialAverage), detail: `${calibrated.length} ${calibrated.length === 1 ? "resultado calibrado" : "resultados calibrados"}`, icon: <Trophy/>, view: "CALIBRATED" },
+  ] as const;
+
+  const teamsForPeriod = new Map(teams.filter(item => item.periodId === currentId).map(team => [team.teamId, team]));
+  const periodTeamOptions = options.teams.filter(team => !currentPeriod?.teamIds || currentPeriod.teamIds.includes(team.id));
+  const displayedTeams = periodTeamOptions.filter(team => {
+    const result = teamsForPeriod.get(team.id);
+    return teamMatches([team.id]) && matchesLevel(result?.level) && normalize(`${team.label} ${result?.program ?? ""}`).includes(term);
+  });
+  const knownTeamIds = new Set(displayedTeams.map(team => team.id));
+  for (const team of matchingTeams) if (team.periodId === currentId && !periodTeamOptions.some(option => option.id === team.teamId) && !knownTeamIds.has(team.teamId)) {
+    displayedTeams.push({ id: team.teamId, label: team.team });
+    knownTeamIds.add(team.teamId);
+  }
+  const teamTable: Table = {
+    headers: tableTeamHeaders,
+    rows: displayedTeams.map(option => {
+      const result = teamsForPeriod.get(option.id);
+      return { id: option.id, cells: [result?.team ?? option.label, result?.program ?? "—", scoreText(result?.score ?? null),
+        result ? levelName(result.level) : "—", badge(result ? "Consolidado" : "Pendiente de consolidar", result ? "green" : "amber")] };
+    }),
+  };
+  const roleTable: Table = {
+    headers: isAdministrator ? [...tableRoleHeaders, "Acción"] : tableRoleHeaders,
+    rows: visibleEntries.map(entry => {
+      const result = entry.result;
+      const status = entryStatus(entry);
+      const cells: Cell[] = [
+        { value: entry.person, node: <><strong>{entry.person}</strong><small className="block text-slate-600">DNI {entry.personDni}</small></> },
+        entry.role, entry.team, result && !isFinal(result) ? `${scoreText(roleScore(result))} preliminar` : scoreText(roleScore(result)),
+        result ? levelName(result.level) : "—",
+        badge(status, isCalibrated(result) ? "green" : result?.legacyRecord ? "slate" : "amber"),
+      ];
+      if (isAdministrator) cells.push(result ? {
+        value: "",
+        node: <a href={`/madurez/calibracion?id=${result.id}`} className="font-bold text-emerald-800 underline">
+          {currentPeriod?.status === "CALIBRACION" && matchesRoleView(entry, "READY") ? "Calibrar" : "Ver detalle"}
+        </a>,
+      } : "—");
+      return { id: entry.personId + ":" + entry.roleId, cells };
+    }),
+  };
+  const historyIds = new Set((selectedPeriods.length ? selectedPeriods : options.periods).map(period => period.id));
+  const historyTable: Table = {
+    headers: historyHeaders,
+    rows: [
+      ...roles.filter(row => historyIds.has(row.periodId) && isFinal(row) && matchesRole(row, row.level)).map(row => ({
+        id: row.id, cells: ["Persona / Rol", row.person, row.role, row.period, {
+          value: scoreText(row.calibratedScore ?? row.score), node: <strong>{scoreText(row.calibratedScore ?? row.score)}</strong>,
+        }, levelName(row.level), dateText(row.calibratedAt ?? row.evaluatedAt), row.legacyRecord && !isCalibrated(row) ? "Resultado histórico" : "Calibración final"],
+      })),
+      ...matchingTeams.filter(row => historyIds.has(row.periodId)).map(row => ({
+        id: row.id, cells: ["Equipo", row.team, row.program, row.period, { value: scoreText(row.score), node: <strong>{scoreText(row.score)}</strong> },
+          levelName(row.level), dateText(row.evaluatedAt), "Consolidación de equipo"],
+      })),
+    ],
+  };
+
+  const progressByRole = new Map<string, { role: string; type: string; counts: Record<string, number> }>();
+  for (const entry of entries) {
+    const type = types.get(entry.roleId) ?? "Sin tipo";
+    const key = type + ":" + entry.role;
+    const row = progressByRole.get(key) ?? { role: entry.role, type, counts: Object.fromEntries(levels.map(level => [level, 0])) };
+    const level = entry.result && isFinal(entry.result) ? levelKey(entry.result.level) : "SIN EVALUACIÓN";
+    row.counts[level]++;
+    progressByRole.set(key, row);
+  }
+  const matrixLevels = levels.map(level => level === "SIN EVALUACIÓN" ? "Sin resultado final" : levelName(level));
+  const matrix: Table = {
+    headers: ["Tipo", "Rol", ...matrixLevels, "Total"],
+    rows: [...progressByRole].map(([key, row]) => ({
+      id: key, cells: [row.type, row.role, ...levels.map(level => String(row.counts[level])), String(Object.values(row.counts).reduce((sum, value) => sum + value, 0))],
+    })),
+  };
+
+  const index = options.periods.findIndex(period => period.id === currentId);
+  const chartPeriods = index < 0 ? [] : options.periods.slice(index, index + 4).reverse();
+  const chartLevels = [...levels.slice(0, 4)].reverse();
+  const roleTrend = chartPeriods.map(period => {
+    const finalEntries = periodRoleEntries([], roles.filter(row => row.periodId === period.id && isFinal(row) && matchesRole(row, row.level)));
+    return { periodId: period.id, label: period.label, total: finalEntries.length, levels: chartLevels.map(level => {
+      const count = finalEntries.filter(entry => levelKey(entry.result?.level) === level).length;
+      return { level, count, percent: finalEntries.length ? count / finalEntries.length * 100 : 0 };
+    }) };
+  });
+  const teamTrend = chartPeriods.map(period => {
+    const rows = matchingTeams.filter(team => team.periodId === period.id);
+    return { periodId: period.id, label: period.label, count: rows.length, score: average(rows.map(team => team.score)) };
+  });
+  const currentTeamResults = matchingTeams.filter(team => team.periodId === currentId);
+  const teamDistribution = chartLevels.map(level => ({ level, count: currentTeamResults.filter(team => levelKey(team.level) === level).length }));
+
+  const selectedTable = tab === "teams" ? teamTable : tab === "roles" ? roleTable : historyTable;
+  const reportBlocked = loading || Boolean(error) || (needsPopulation && !activePopulation);
+  const canExport = !reportBlocked && (tab === "summary" ? Boolean(currentPeriod) : selectedTable.rows.length > 0);
+
+  function exportView() {
+    if (!canExport) return;
+    if (tab === "summary") {
+      const label = currentPeriod?.label ?? "";
+      downloadCsv("madurez-resumen.csv", ["Sección", "Período", "Indicador", "Valor", "Detalle"], [
+        ...metrics.map(metric => ["Avance", label, metric.label, metric.value, metric.detail]),
+        ...[...progressByRole.values()].flatMap(row => levels.map((level, index) => ["Distribución por rol", label, row.role, row.counts[level], matrixLevels[index]])),
+        ...roleTrend.flatMap(row => row.levels.map(level => ["Evolución por roles", row.label, levelName(level.level), level.count, `${level.percent.toFixed(1)}%`])),
+        ...teamTrend.map(row => ["Evolución por equipos", row.label, "Promedio consolidado", scoreText(row.score), `${row.count} equipos`]),
+      ]);
+      return;
+    }
+    const withPeriod = tab !== "history";
+    const columns = selectedTable.headers.filter(header => header !== "Acción");
+    downloadCsv(`madurez-${tab === "roles" ? "personas-y-roles" : tab === "teams" ? "equipos" : "historial"}.csv`,
+      withPeriod ? ["Período", ...columns] : columns, selectedTable.rows.map(row => {
+        const values = row.cells.slice(0, columns.length).map(cell => typeof cell === "string" ? cell : cell.value);
+        return withPeriod ? [currentPeriod?.label ?? "", ...values] : values;
+      }));
+  }
+
+  function showRoleFilter(view: RoleView) {
+    setRoleView(view);
+    setTab("roles");
+  }
+
+
+  return <main className="min-h-screen bg-slate-100 text-slate-800">
+    <div className="mx-auto max-w-[1480px] space-y-5 px-4 py-6 sm:px-6">
+      <section className="min-w-0 rounded-xl border bg-white p-4 sm:p-5" aria-labelledby="results-title">
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          <div><h1 id="results-title" className="text-xl font-bold sm:text-2xl">Resultados de madurez</h1>
+            <p className="mt-1 text-sm text-slate-600">{tab === "history" ? "Consulta los resultados finales por período." : "Revisa el avance y los resultados del período seleccionado."}</p></div>
+          <button type="button" onClick={exportView} disabled={!canExport} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold disabled:opacity-40">Exportar vista</button>
+        </header>
+        {options.periods.length > 0 && <section aria-label="Alcance de los resultados" className="mt-4 grid min-w-0 items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
+          {tab === "history" ? <>
+            <div className="min-w-0"><p className="text-sm font-semibold">Períodos del historial</p>
+              {selectedPeriods.length ? <ul className="mt-1 space-y-1">{selectedPeriods.map(item => <li key={item.id} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                <strong className="min-w-0 [overflow-wrap:anywhere]">{item.label}</strong>{badge(periodStatusLabel(item)).node}
+              </li>)}</ul> : <p className="mt-1 text-sm text-slate-700">Todos los períodos</p>}
+            </div>
+            <MultiSelect label="Filtrar períodos del historial" emptyLabel="Todos los períodos" value={periodIds} onChange={setPeriodIds} options={options.periods}/>
+          </> : currentPeriod && <>
+            <div className="min-w-0"><p className="text-sm font-semibold text-slate-600">Período consultado</p>
+              <p className="mt-1 text-lg font-bold [overflow-wrap:anywhere]">{currentPeriod.label}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {badge(periodStatusLabel(currentPeriod), currentPeriod.status === "CERRADO" ? "green" : currentPeriod.active ? "blue" : "slate").node}
+                <span className="text-xs text-slate-600">{currentPeriod.code}</span>
+              </div>
+            </div>
+            <label className="min-w-0 text-sm font-semibold">Cambiar período
+              <select className="control mt-1 block w-full" value={currentId} onChange={event => setPeriodIds([event.target.value])}>
+                {options.periods.map(period => <option key={period.id} value={period.id}>{period.label} · {periodStatusLabel(period)}</option>)}
+              </select>
+            </label>
+          </>}
+        </section>}
+        <CompactMaturityFilters open={filtersOpen} setOpen={setFiltersOpen} filters={filters} setFilters={setFilters} roleOptions={roleOptions} teams={options.teams}/>
+      </section>
+
+      <nav className="flex flex-wrap gap-1 border-b border-slate-200" aria-label="Vistas de resultados">
+        {tabs.map(([id, label]) => <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}
+          className={`rounded-t-lg border-b-2 px-3 py-2 text-sm font-semibold sm:px-4 ${tab === id ? "border-slate-900 bg-white text-slate-950" : "border-transparent text-slate-600"}`}>{label}</button>)}
+      </nav>
+
+      {loading ? <LoadingState label="Cargando resultados de madurez…"/> : error ? <ErrorState message={error} onRetry={() => setRevision(value => value + 1)}/>
+        : needsPopulation && currentId && !activePopulation ? populationError
+          ? <ErrorState message={populationError} onRetry={() => setPopulationRevision(value => value + 1)}/>
+          : <LoadingState label="Cargando el padrón del período…"/>
+        : <>
+          {tab === "summary" && <>
+            <section aria-labelledby="overview-title" className="space-y-3">
+              <h2 id="overview-title" className="text-lg font-bold">Avance del período</h2>
+              <p className="text-sm text-slate-600">{sourceDescription}</p>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
+                {metrics.map(metric => <Kpi key={metric.label} icon={metric.icon} label={metric.label} value={metric.value} detail={metric.detail}
+                  onClick={metric.value === "—" ? undefined : () => showRoleFilter(metric.view)}/>)}
+              </div>
+            </section>
+            <Card title="Distribución por rol" subtitle="Los resultados finales y los casos pendientes del período, según los filtros.">
+              <ResultsTable table={matrix}/>
+            </Card>
+            {chartPeriods.length > 0 && <section className="grid min-w-0 gap-4 2xl:grid-cols-2" aria-label="Evolución de la madurez">
+              <RoleMaturityEvolution data={roleTrend} current={roleTrend.at(-1)}/>
+              <TeamMaturityEvolution data={teamTrend} distribution={teamDistribution} evaluated={currentTeamResults.length} total={displayedTeams.length}/>
+            </section>}
+          </>}
+
+          {tab === "teams" && <>
+            {isAdministrator && currentPeriod && <TeamConsolidation key={currentPeriod.id} period={currentPeriod} teams={periodTeamOptions}
+              onSaved={result => setTeams(current => [...current.filter(row => row.id !== result.id), result])}/>}
+            <Card title="Madurez por equipo" subtitle="Puntajes consolidados del período consultado.">
+              <ResultsTable table={teamTable}/>
+            </Card>
+          </>}
+
+          {tab === "roles" && <>
+            <div className="flex flex-wrap gap-2" aria-label="Filtrar por estado del resultado">
+              {roleViews.map(([id, label]) => <button type="button" key={id} aria-pressed={roleView === id} onClick={() => setRoleView(id)}
+                className={`rounded-lg px-3 py-2 text-sm font-semibold ${roleView === id ? "bg-slate-950 text-white" : "bg-white text-slate-700"}`}>{label}</button>)}
+            </div>
+            <Card title="Madurez por persona y rol" subtitle="Los equipos dan contexto al resultado de cada persona y rol.">
+              <ResultsTable table={roleTable}/>
+            </Card>
+          </>}
+
+          {tab === "history" && <Card title="Historial de madurez" subtitle="Resultados calibrados, registros históricos y consolidaciones de equipo de los períodos seleccionados.">
+            <ResultsTable table={historyTable}/>
+          </Card>}
+        </>}
+    </div>
+  </main>;
 }
 
 function Card({title,subtitle,extra,children}:{title:string;subtitle:string;extra?:string;children:ReactNode}){return <section className="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="flex items-start justify-between gap-4 border-b px-5 py-4"><div className="min-w-0"><h2 className="text-base font-bold">{title}</h2><p className="mt-1 text-xs text-slate-400">{subtitle}</p></div>{extra&&<span className="shrink-0 rounded-full bg-slate-50 px-3 py-1 text-xs text-slate-500">{extra}</span>}</div>{children}</section>}
 function Kpi({icon,label,value,detail,alert=false,onClick}:{icon:ReactNode;label:string;value:string|number;detail:string;alert?:boolean;onClick?:()=>void}){const content=<><div className="flex items-center gap-3 text-sm font-semibold text-slate-400"><span className={`grid h-9 w-9 place-items-center rounded-xl [&>svg]:h-5 [&>svg]:w-5 ${alert?"bg-rose-50 text-rose-600":"bg-cyan-50 text-cyan-600"}`}>{icon}</span>{label}</div><strong className={`mt-4 block text-3xl ${alert?"text-red-600":"text-slate-800"}`}>{value}</strong><small className="mt-2 block text-slate-400">{detail}</small>{onClick&&<span className="mt-4 block text-xs font-bold text-emerald-700">Ver detalle →</span>}</>;return onClick?<button type="button" onClick={onClick} className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md">{content}</button>:<article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">{content}</article>}
-function Count({value}:{value:number}){return value?<span className="inline-flex min-w-9 justify-center rounded-lg bg-cyan-50 px-2 py-1 font-bold text-cyan-700">{value}</span>:<span className="text-slate-300">0</span>}
-function Status({state}:{state:ReturnType<typeof stateOf>}){const styles={MISSING:"bg-rose-100 text-rose-800",PENDING_CALIBRATION:"bg-amber-100 text-amber-900",CALIBRATED:"bg-emerald-100 text-emerald-800",HISTORICAL:"bg-slate-100 text-slate-700",RECORDED:"bg-sky-100 text-sky-800"},labels={MISSING:"SIN AUTOEVALUACIÓN",PENDING_CALIBRATION:"PENDIENTE DE CALIBRACIÓN",CALIBRATED:"CALIBRACIÓN FINAL",HISTORICAL:"RESULTADO HISTÓRICO",RECORDED:"RESULTADO REGISTRADO"};return <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${styles[state]}`}>{labels[state]}</span>}
-function DataTable({headers,rows}:{headers:string[];rows:ReactNode[][]}){return <><div className="divide-y md:hidden">{rows.map((row,i)=><article key={i} className="p-5"><dl className="grid grid-cols-2 gap-x-4 gap-y-3">{row.map((cell,j)=><div key={headers[j]} className={j===0?"col-span-2":""}><dt className="text-xs font-bold uppercase text-slate-400">{headers[j]}</dt><dd className="mt-1 break-words text-sm">{cell}</dd></div>)}</dl></article>)}</div><div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[850px] text-left text-sm"><thead><tr>{headers.map((h,i)=><th key={h} className={i===0?"p-4":""}>{h}</th>)}</tr></thead><tbody>{rows.map((row,i)=><tr key={i} className="border-t">{row.map((cell,j)=><td key={j} className={j===0?"p-4":"py-4 pr-4"}>{cell}</td>)}</tr>)}</tbody></table></div></>}
+
 type MaturityLevelDatum={level:string;count:number;percent:number};
 type RolePeriodDatum={periodId:string;label:string;total:number;levels:MaturityLevelDatum[]};
 const maturityPalette=["#cfeaf7","#cfeecf","#fde1bd","#dfc2d1"];
 const maturityNames=["Postulante","Principiante","Oficial","Maestro"];
 const maturityName=(level:string)=>level.includes(". ")?level.split(". ").at(-1)??level:level;
 
-function RoleMaturityEvolution({data,current,total}:{data:RolePeriodDatum[];current?:RolePeriodDatum;total:number}){const pending=Math.max(0,total-(current?.total??0)),coverage=total?((current?.total??0)/total)*100:0;return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><header className="border-b border-slate-100 px-5 py-4"><h2 className="text-lg font-extrabold text-[#351516]">Madurez por roles</h2><p className="mt-1 text-xs text-slate-500">Distribución de registros únicos persona–rol activos por período.</p></header><div className="p-5"><div className="overflow-x-auto pb-2"><div className="min-w-[620px]"><div className="space-y-4">{data.map((period,index)=><div key={period.periodId} className="grid grid-cols-[150px_minmax(0,1fr)] items-center gap-4"><div className="text-right text-xs font-semibold text-slate-600"><span className="block">{period.label}</span>{index===data.length-1&&<span className="mt-1 inline-flex rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white">actual</span>}</div><div className="flex h-12 overflow-hidden rounded-md border border-white bg-slate-50" aria-label={`${period.label}: ${period.total} roles evaluados`}>{period.levels.map((item,levelIndex)=><div key={item.level} title={`${maturityName(item.level)}: ${item.percent.toFixed(1)}% (${item.count})`} className="grid min-w-0 place-items-center border-r border-white text-xs font-extrabold text-slate-800 last:border-r-0" style={{width:`${item.percent}%`,backgroundColor:maturityPalette[levelIndex]}}>{item.percent>=7&&<span>{Math.round(item.percent)}%</span>}</div>)}</div></div>)}</div><div className="ml-[166px] mt-2 flex justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-500">{[0,20,40,60,80,100].map(value=><span key={value}>{value}%</span>)}</div><p className="ml-[166px] mt-1 text-center text-[11px] text-slate-500">Porcentaje de evaluados</p></div></div><h3 className="mt-4 text-sm font-extrabold text-[#351516]">Distribución de roles <span className="font-semibold">(última evaluación)</span></h3><div className="mt-3 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-[1fr_90px_90px] bg-slate-50 px-3 py-2 text-[11px] font-bold text-slate-500"><span>Nivel</span><span className="text-right">Cantidad</span><span className="text-right">Porcentaje</span></div>{current?.levels.map((item,index)=><div key={item.level} className="grid grid-cols-[1fr_90px_90px] items-center border-t px-3 py-2 text-xs"><span className="flex items-center gap-2 font-semibold"><i className="h-3 w-3 rounded-sm" style={{backgroundColor:maturityPalette[index]}}/>{maturityName(item.level)}</span><span className="text-right">{item.count}</span><span className="text-right font-bold">{item.percent.toFixed(1)}%</span></div>)}</div><div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs"><strong className="text-slate-800">{current?.total??0} evaluados</strong><span className="text-slate-500">{pending} sin evaluar</span><span className="font-bold text-red-700">{current?.total??0} de {total} · {coverage.toFixed(1)}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-red-600" style={{width:`${Math.min(100,coverage)}%`}}/></div></div></section>}
+function RoleMaturityEvolution({data,current}:{data:RolePeriodDatum[];current?:RolePeriodDatum}){return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><header className="border-b border-slate-100 px-5 py-4"><h2 className="text-lg font-extrabold text-[#351516]">Madurez por roles</h2><p className="mt-1 text-xs text-slate-500">Evolución de resultados finales e históricos por período.</p></header><div className="p-5"><div className="overflow-x-auto pb-2"><div className="min-w-[620px]"><div className="space-y-4">{data.map((period,index)=><div key={period.periodId} className="grid grid-cols-[150px_minmax(0,1fr)] items-center gap-4"><div className="text-right text-xs font-semibold text-slate-600"><span className="block">{period.label}</span>{index===data.length-1&&<span className="mt-1 inline-flex rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold text-white">seleccionado</span>}</div><div className="flex h-12 overflow-hidden rounded-md border border-white bg-slate-50" aria-label={`${period.label}: ${period.total} roles evaluados`}>{period.levels.map((item,levelIndex)=><div key={item.level} title={`${maturityName(item.level)}: ${item.percent.toFixed(1)}% (${item.count})`} className="grid min-w-0 place-items-center border-r border-white text-xs font-extrabold text-slate-800 last:border-r-0" style={{width:`${item.percent}%`,backgroundColor:maturityPalette[levelIndex]}}>{item.percent>=7&&<span>{Math.round(item.percent)}%</span>}</div>)}</div></div>)}</div><div className="ml-[166px] mt-2 flex justify-between border-t border-slate-300 pt-2 text-[10px] text-slate-500">{[0,20,40,60,80,100].map(value=><span key={value}>{value}%</span>)}</div><p className="ml-[166px] mt-1 text-center text-[11px] text-slate-500">Porcentaje de evaluados</p></div></div><h3 className="mt-4 text-sm font-extrabold text-[#351516]">Distribución de roles <span className="font-semibold">(período consultado)</span></h3><div className="mt-3 overflow-hidden rounded-xl border border-slate-200"><div className="grid grid-cols-[1fr_90px_90px] bg-slate-50 px-3 py-2 text-[11px] font-bold text-slate-500"><span>Nivel</span><span className="text-right">Cantidad</span><span className="text-right">Porcentaje</span></div>{current?.levels.map((item,index)=><div key={item.level} className="grid grid-cols-[1fr_90px_90px] items-center border-t px-3 py-2 text-xs"><span className="flex items-center gap-2 font-semibold"><i className="h-3 w-3 rounded-sm" style={{backgroundColor:maturityPalette[index]}}/>{maturityName(item.level)}</span><span className="text-right">{item.count}</span><span className="text-right font-bold">{item.percent.toFixed(1)}%</span></div>)}</div></div></section>}
 
-function TeamMaturityEvolution({data,distribution,evaluated,total}:{data:{periodId:string;label:string;count:number;score:number|null}[];distribution:{level:string;count:number}[];evaluated:number;total:number}){const width=620,height=300,left=52,right=20,top=28,bottom=82,chartWidth=width-left-right,chartHeight=height-top-bottom,x=(index:number)=>left+(data.length===1?chartWidth/2:index*chartWidth/Math.max(1,data.length-1)),y=(value:number)=>top+(2-Math.max(0,Math.min(2,value)))/2*chartHeight,points=data.map((item,index)=>item.score===null?null:{x:x(index),y:y(item.score),score:item.score,label:item.label}).filter((item):item is NonNullable<typeof item>=>item!==null),coverage=total?evaluated/total*100:0,pending=Math.max(0,total-evaluated);return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><header className="border-b border-slate-100 px-5 py-4"><h2 className="text-lg font-extrabold text-[#351516]">Madurez por equipos</h2><p className="mt-1 text-xs text-slate-500">Puntaje promedio consolidado por período.</p></header><div className="p-5"><div className="overflow-x-auto pb-2"><svg viewBox={`0 0 ${width} ${height}`} className="min-w-[620px] w-full" role="img" aria-label="Evolución del puntaje promedio de madurez por equipos"><rect x={left} y={y(1)} width={chartWidth} height={y(0)-y(1)} fill="#e8f4fb"/><rect x={left} y={y(1.5)} width={chartWidth} height={y(1)-y(1.5)} fill="#e9f7e8"/><rect x={left} y={y(2)} width={chartWidth} height={y(1.5)-y(2)} fill="#fff0df"/>{[0,.5,1,1.5,2].map(value=><g key={value}><line x1={left} y1={y(value)} x2={width-right} y2={y(value)} stroke="#cbd5e1" strokeWidth="1"/><text x={left-10} y={y(value)+4} textAnchor="end" fontSize="10" fill="#64748b">{value.toFixed(1)}</text></g>)}<text x={left+10} y={y(.38)} fontSize="11" fontWeight="700" fill="#334155">Postulante</text><text x={left+10} y={y(1.22)} fontSize="11" fontWeight="700" fill="#334155">Principiante</text><text x={left+10} y={y(1.75)} fontSize="11" fontWeight="700" fill="#334155">Oficial</text>{points.length>1&&<polyline points={points.map(point=>`${point.x},${point.y}`).join(" ")} fill="none" stroke="#d71920" strokeWidth="3"/>}{points.map((point,index)=><g key={`${point.label}-${index}`}><circle cx={point.x} cy={point.y} r="5" fill="white" stroke="#d71920" strokeWidth="3"/><text x={point.x} y={point.y-12} textAnchor="middle" fontSize="11" fontWeight="800" fill="#351516">{point.score.toFixed(2)}{index===points.length-1?` · ${point.score>=1.5?"Oficial":point.score>=1?"Principiante":"Postulante"}`:""}</text></g>)}{data.map((item,index)=><foreignObject key={item.periodId} x={x(index)-66} y={height-bottom+16} width="132" height="58"><div className="text-center text-[10px] font-semibold leading-tight text-slate-600">{item.label}{index===data.length-1&&<span className="mx-auto mt-1 block w-fit rounded-full bg-red-600 px-2 py-0.5 text-[9px] text-white">actual</span>}</div></foreignObject>)}</svg></div><h3 className="mt-2 text-sm font-extrabold text-[#351516]">Distribución de equipos <span className="font-semibold">(última evaluación)</span></h3><div className="mt-3 overflow-hidden rounded-xl border border-slate-200">{distribution.map((item,index)=><div key={item.level} className="grid grid-cols-[1fr_80px] items-center border-t px-3 py-2 text-xs first:border-t-0"><span className="flex items-center gap-2 font-semibold"><i className="h-3 w-3 rounded-sm" style={{backgroundColor:maturityPalette[index]}}/>{maturityName(item.level)}</span><span className="text-right font-bold">{item.count}</span></div>)}</div><div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs"><strong>{evaluated} evaluados de {total}</strong><span className="text-slate-500">{pending} pendientes</span><span className="font-bold text-red-700">{coverage.toFixed(1)}% cobertura</span></div></div></section>}
+
+function TeamMaturityEvolution({data,distribution,evaluated,total}:{data:{periodId:string;label:string;count:number;score:number|null}[];distribution:{level:string;count:number}[];evaluated:number;total:number}){const width=620,height=300,left=52,right=20,top=28,bottom=82,chartWidth=width-left-right,chartHeight=height-top-bottom,x=(index:number)=>left+(data.length===1?chartWidth/2:index*chartWidth/Math.max(1,data.length-1)),y=(value:number)=>top+(2-Math.max(0,Math.min(2,value)))/2*chartHeight,points=data.map((item,index)=>item.score===null?null:{x:x(index),y:y(item.score),score:item.score,label:item.label}).filter((item):item is NonNullable<typeof item>=>item!==null),coverage=total?evaluated/total*100:0,pending=Math.max(0,total-evaluated);return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><header className="border-b border-slate-100 px-5 py-4"><h2 className="text-lg font-extrabold text-[#351516]">Madurez por equipos</h2><p className="mt-1 text-xs text-slate-500">Puntaje promedio consolidado por período.</p></header><div className="p-5"><div className="overflow-x-auto pb-2"><svg viewBox={`0 0 ${width} ${height}`} className="min-w-[620px] w-full" role="img" aria-label="Evolución del puntaje promedio de madurez por equipos"><rect x={left} y={y(1)} width={chartWidth} height={y(0)-y(1)} fill="#e8f4fb"/><rect x={left} y={y(1.5)} width={chartWidth} height={y(1)-y(1.5)} fill="#e9f7e8"/><rect x={left} y={y(2)} width={chartWidth} height={y(1.5)-y(2)} fill="#fff0df"/>{[0,.5,1,1.5,2].map(value=><g key={value}><line x1={left} y1={y(value)} x2={width-right} y2={y(value)} stroke="#cbd5e1" strokeWidth="1"/><text x={left-10} y={y(value)+4} textAnchor="end" fontSize="10" fill="#64748b">{value.toFixed(1)}</text></g>)}<text x={left+10} y={y(.38)} fontSize="11" fontWeight="700" fill="#334155">Postulante</text><text x={left+10} y={y(1.22)} fontSize="11" fontWeight="700" fill="#334155">Principiante</text><text x={left+10} y={y(1.75)} fontSize="11" fontWeight="700" fill="#334155">Oficial</text>{points.length>1&&<polyline points={points.map(point=>`${point.x},${point.y}`).join(" ")} fill="none" stroke="#d71920" strokeWidth="3"/>}{points.map((point,index)=><g key={`${point.label}-${index}`}><circle cx={point.x} cy={point.y} r="5" fill="white" stroke="#d71920" strokeWidth="3"/><text x={point.x} y={point.y-12} textAnchor="middle" fontSize="11" fontWeight="800" fill="#351516">{point.score.toFixed(2)}{index===points.length-1?` · ${point.score>=1.5?"Oficial":point.score>=1?"Principiante":"Postulante"}`:""}</text></g>)}{data.map((item,index)=><foreignObject key={item.periodId} x={x(index)-66} y={height-bottom+16} width="132" height="58"><div className="text-center text-[10px] font-semibold leading-tight text-slate-600">{item.label}{index===data.length-1&&<span className="mx-auto mt-1 block w-fit rounded-full bg-red-600 px-2 py-0.5 text-[9px] text-white">seleccionado</span>}</div></foreignObject>)}</svg></div><h3 className="mt-2 text-sm font-extrabold text-[#351516]">Distribución de equipos <span className="font-semibold">(período consultado)</span></h3><div className="mt-3 overflow-hidden rounded-xl border border-slate-200">{distribution.map((item,index)=><div key={item.level} className="grid grid-cols-[1fr_80px] items-center border-t px-3 py-2 text-xs first:border-t-0"><span className="flex items-center gap-2 font-semibold"><i className="h-3 w-3 rounded-sm" style={{backgroundColor:maturityPalette[index]}}/>{maturityName(item.level)}</span><span className="text-right font-bold">{item.count}</span></div>)}</div><div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs"><strong>{evaluated} evaluados de {total}</strong><span className="text-slate-500">{pending} pendientes</span><span className="font-bold text-red-700">{coverage.toFixed(1)}% cobertura</span></div></div></section>}

@@ -80,10 +80,16 @@ export const SubmitSelfAssessmentSchema = z.object({
 
 export type SubmitSelfAssessment = z.infer<typeof SubmitSelfAssessmentSchema>;
 
+export const SubmitLeaderAssessmentSchema = z.object({
+  answers: z.array(SelfAssessmentAnswerSchema).min(1),
+});
+
 export const CalibrateRoleMaturitySchema = z.object({
   roleMaturityId: z.uuid(),
   calibratedScore: z.number().min(0).max(2),
   comments: z.string().trim().max(4000).optional(),
+  strengths: z.string().trim().max(4000).optional(),
+  opportunities: z.string().trim().max(4000).optional(),
   mastery: z.object({
     trainedPersonId: z.uuid().optional(),
     trainingEvidence: z.string().trim().max(4000).optional(),

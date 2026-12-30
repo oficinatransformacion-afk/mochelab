@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiUrl, demoHeaders } from "../directory/DirectoryShell";
 import { CalendarCheck, Mail } from "lucide-react";
 import { ConfirmationDialog } from "../components/ConfirmationDialog";
+import { TeamReviewerPreview } from "./TeamReviewerPreview";
 
 type Status =
   | "PLANIFICADO"
@@ -33,6 +34,7 @@ type Period = {
     eligibleRoles: number;
     submitted: number;
     pendingSubmission: number;
+    pendingLeader: number;
     calibrated: number;
     pendingCalibration: number;
   };
@@ -92,7 +94,7 @@ const next: Partial<Record<Status, Status>> = {
   CALIBRACION: "CERRADO",
 };
 const actions: Partial<Record<Status, string>> = {
-  PLANIFICADO: "Abrir autoevaluación",
+  PLANIFICADO: "Abrir evaluaciones",
   AUTOEVALUACION: "Iniciar calibración",
   CALIBRACION: "Cerrar período",
 };
@@ -116,8 +118,8 @@ const fields: [keyof Form, string, string, string][] = [
   ["name", "Nombre", "Febrero 2027", "text"],
   ["startDate", "Inicio de ventana de trabajo", "", "date"],
   ["endDate", "Fin de ventana de trabajo", "", "date"],
-  ["selfAssessmentOpensAt", "Apertura de autoevaluación", "", "datetime-local"],
-  ["selfAssessmentClosesAt", "Cierre de autoevaluación", "", "datetime-local"],
+  ["selfAssessmentOpensAt", "Apertura de evaluaciones", "", "datetime-local"],
+  ["selfAssessmentClosesAt", "Cierre de evaluaciones", "", "datetime-local"],
   ["calibrationClosesAt", "Cierre de calibración", "", "datetime-local"],
 ];
 
@@ -505,7 +507,7 @@ export function MaturityPeriodsPage() {
                 ok: pending.period.summary.eligibleRoles > 0,
               },
               {
-                label: "Las fechas de autoevaluación están configuradas",
+                label: "Las fechas de evaluación están configuradas",
                 ok: Boolean(
                   pending.period.selfAssessmentOpensAt &&
                     pending.period.selfAssessmentClosesAt,
@@ -513,8 +515,8 @@ export function MaturityPeriodsPage() {
               },
             ],
             manual: [
-              "Revisé los roles, versiones de modelo y población que participará",
-              "Confirmo que esta configuración quedará congelada al abrir la autoevaluación",
+              "Revisé los modelos y la lista «Evaluadores por equipo»",
+              "Confirmo que esta configuración quedará congelada al abrir las evaluaciones",
             ],
           }
         : pending.status === "CALIBRACION"
@@ -528,9 +530,13 @@ export function MaturityPeriodsPage() {
                   label: "No quedan autoevaluaciones pendientes",
                   ok: pending.period.summary.pendingSubmission === 0,
                 },
+                {
+                  label: "No quedan evaluaciones externas pendientes",
+                  ok: pending.period.summary.pendingLeader === 0,
+                },
               ],
               manual: [
-                "Revisé los resultados enviados",
+                "Revisé que cada caso tenga su autoevaluación y las evaluaciones requeridas",
                 "Confirmo que al iniciar calibración ya no se admitirán nuevas respuestas",
               ],
             }
@@ -577,7 +583,7 @@ export function MaturityPeriodsPage() {
               Períodos de evaluación
             </h1>
             <p className="mt-3 text-base text-slate-600">
-              Administra el ciclo completo de autoevaluación y calibración.
+              Elige un formulario publicado por rol y revisa los evaluadores. La autoevaluación y las evaluaciones asignadas se habilitan al abrir el período.
             </p>
           </div>
           <button
@@ -725,6 +731,9 @@ export function MaturityPeriodsPage() {
                   realiza durante la primera quincena de febrero o agosto y
                   cierra el día 15. Al iniciar calibración se bloquearán nuevas
                   respuestas.
+                  Durante la etapa de evaluaciones, las personas pueden enviar su autoevaluación y evaluar a otras en cualquier orden.
+                  Al iniciar calibración se cierran los envíos.
+
                 </p>
               </div>
             )}
@@ -945,6 +954,9 @@ export function MaturityPeriodsPage() {
                   <p className="text-sm text-sky-700">
                     {period.summary.pendingSubmission} pendiente(s)
                   </p>
+                  <p className="text-sm text-sky-700">
+                    {period.summary.pendingLeader} evaluación(es) externa(s) por enviar
+                  </p>
                 </div>
                 <div className="rounded-xl bg-amber-50 p-4">
                   <p className="text-sm text-amber-700">Calibraciones</p>
@@ -981,7 +993,7 @@ export function MaturityPeriodsPage() {
               </div>
               <dl className="mt-5 grid gap-4 border-t border-slate-200 pt-5 sm:grid-cols-4">
                 <div>
-                  <dt className="text-sm text-slate-500">Autoevaluación</dt>
+                  <dt className="text-sm text-slate-500">Etapa de evaluaciones</dt>
                   <dd className="mt-1 font-semibold">
                     {datetime(period.selfAssessmentOpensAt)} –{" "}
                     {datetime(period.selfAssessmentClosesAt)}
@@ -1015,6 +1027,7 @@ export function MaturityPeriodsPage() {
                   </dd>
                 </div>
               </dl>
+              <TeamReviewerPreview periodId={period.id} periodStatus={period.status.code}/>
             </article>
           ))}
         </div>
@@ -1183,9 +1196,9 @@ export function MaturityPeriodsPage() {
             ))}
           </div>
           <p className="mt-4 text-sm text-slate-700">
-            Pendientes actuales: {pending.period.summary.pendingSubmission}{" "}
-            autoevaluación(es) y {pending.period.summary.pendingCalibration}{" "}
-            calibración(es).
+            Pendientes del período · {pending.period.summary.pendingSubmission}{" "}
+            autoevaluaciones, {pending.period.summary.pendingLeader} evaluaciones asignadas y {pending.period.summary.pendingCalibration}{" "}
+            calibraciones.
           </p>
           {pending.kind === "advance" &&
             pending.status === "CERRADO" &&

@@ -20,7 +20,7 @@ const groups: { label: string; links: Link[]; profiles?: Profile[] }[] = [
     { label: "Rutas de aprendizaje", href: "/rutas", icon: GraduationCap, module: "CURSOS" },
   ] },
   { label: "Madurez", links: [
-    { label: "Autoevaluación", href: "/madurez", icon: ListChecks, module: "MADUREZ" }, { label: "Evaluación asistida", href: "/madurez/asistida", icon: ListChecks, module: "MADUREZ", profiles:["FACILITADOR","ADMIN","SYSTEM"] }, { label: "Calibraciones", href: "/madurez/calibraciones", icon: Award, module: "MADUREZ", profiles: ["ADMIN","SYSTEM"] }, { label: "Madurez", href: "/madurez/equipos", icon: Gauge, module: "MADUREZ",profiles:["FACILITADOR","ADMIN","SYSTEM"] },
+    { label: "Evaluaciones", href: "/madurez", icon: ListChecks, module: "MADUREZ" }, { label: "Evaluación asistida", href: "/madurez/asistida", icon: ListChecks, module: "MADUREZ", profiles:["FACILITADOR","ADMIN","SYSTEM"] }, { label: "Calibraciones", href: "/madurez/calibraciones", icon: Award, module: "MADUREZ", profiles: ["ADMIN","SYSTEM"] }, { label: "Resultados", href: "/madurez/equipos", icon: Gauge, module: "MADUREZ",profiles:["FACILITADOR","ADMIN","SYSTEM"] },
   ] },
   { label: "Estrategia", links: [
     { label: "Objetivos y KR", href: "/objetivos", icon: Target, module: "OBJETIVOS" }, { label: "Portafolio", href: "/portafolio", icon: BriefcaseBusiness, module: "PORTAFOLIO" }, { label: "Metas", href: "/objetivos/metas", icon: BarChart3, module: "METAS" },
@@ -35,6 +35,7 @@ const groups: { label: string; links: Link[]; profiles?: Profile[] }[] = [
 function isActive(path: string) {
   if (path === "/") return location.pathname === "/";
   if (path === "/personas") return location.pathname === "/personas" || location.pathname === "/asignaciones" || /^\/personas\/[^/]+$/.test(location.pathname);
+  if (path === "/madurez/calibraciones") return location.pathname === path || location.pathname === "/madurez/calibracion";
   return location.pathname === path;
 }
 
