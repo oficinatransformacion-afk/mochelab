@@ -45,7 +45,7 @@ export class InitiativesExportService {
   if(!years.length)throw new BadRequestException("Debes seleccionar al menos un año para exportar");
   const requested=strings(f.teamIds),allowed=teamScope===null?requested:requested.length?requested.filter(id=>teamScope.includes(id)):teamScope;
   if(teamScope!==null&&requested.length&&!allowed.length)and.push({id:"00000000-0000-0000-0000-000000000000"});
-  const where:any={AND:and};
+  const where:any={deletedAt:null,AND:and};
   const search=typeof f.search==="string"?f.search.trim():"";
   if(search)where.OR=[{name:{contains:search,mode:"insensitive"}},{release:{contains:search,mode:"insensitive"}}];
   const map:[keyof InitiativeExportFilters,string][]=[["statusIds","statusId"],["companyIds","companyId"],["programIds","programId"],["focusAreaIds","focusAreaId"],["cycleIds","cycleId"],["initiativeTypeIds","typeId"],["managementTypeIds","managementTypeId"],["impactIds","impactId"],["executionAreaIds","executionAreaId"],["objectiveIds","objectiveId"]];

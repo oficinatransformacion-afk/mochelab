@@ -79,7 +79,7 @@ export class AnnualObjectivesRepository {
     }
     if (level.code !== "CORPORATIVO") {
       if (!corporateObjectiveId) throw new BadRequestException("Objetivo Corporativo es obligatorio");
-      const parent = await this.prisma.objective.findFirst({ where: { id: corporateObjectiveId, year, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" }, isSystemPlaceholder: false, consolidatedIntoId: null } });
+      const parent = await this.prisma.objective.findFirst({ where: { id: corporateObjectiveId, year, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" }, deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null } });
       if (!parent) throw new BadRequestException("El Objetivo Corporativo debe estar activo y pertenecer al mismo año");
     }
     return { year, level, levelId, teamId, corporateObjectiveId };
@@ -90,15 +90,15 @@ export class AnnualObjectivesRepository {
     const [values, teams, corporateObjectives] = await Promise.all([
       this.prisma.catalogValue.findMany({ where: { active: true, catalog: { code: { in: ["NIVEL_OBJETIVO", "AREA_ENFOQUE", "CICLO", "DIRECCION_INDICADOR", "TIPO_OBJETIVO", "UNIDAD_KR", "ESTADO_RESULTADO_CLAVE", "ESTADO_REGISTRO_OBJETIVO"] } } }, orderBy: [{ catalog: { code: "asc" } }, { sortOrder: "asc" }, { name: "asc" }], select: { id: true, code: true, name: true, catalog: { select: { code: true } } } }),
       this.prisma.team.findMany({ where: { status: { code: "ACTIVO" }, id: teamIds === null ? undefined : { in: teamIds } }, orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, name: true, strategicType: true } }),
-      this.prisma.objective.findMany({ where: { isSystemPlaceholder: false, consolidatedIntoId: null, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" } }, orderBy: [{ year: "desc" }, { sourceId: "desc" }], select: { id: true, sourceId: true, year: true, objective: true, focusAreaId: true } }),
+      this.prisma.objective.findMany({ where: { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" } }, orderBy: [{ year: "desc" }, { sourceId: "desc" }], select: { id: true, sourceId: true, year: true, objective: true, focusAreaId: true } }),
     ]);
     const catalogs = Object.fromEntries(["NIVEL_OBJETIVO", "AREA_ENFOQUE", "CICLO", "DIRECCION_INDICADOR", "TIPO_OBJETIVO", "UNIDAD_KR", "ESTADO_RESULTADO_CLAVE", "ESTADO_REGISTRO_OBJETIVO"].map(code => [code, values.filter(value => value.catalog.code === code).map(({ catalog: _, ...value }) => value)]));
     return { catalogs, teams, corporateObjectives: corporateObjectives.map(item => ({ ...item, sourceId: String(item.sourceId) })) };
   }
 
   async list(years: number[] = [], search = "", teamIds: string[] | null = null) {
-    const where: Prisma.ObjectiveWhereInput = { isSystemPlaceholder: false, consolidatedIntoId: null, year: years.length ? { in: years } : undefined, ...this.scopeWhere(teamIds), OR: search.trim() ? [{ objective: { contains: search.trim(), mode: "insensitive" } }, { keyResults: { some: { keyResult: { contains: search.trim(), mode: "insensitive" } } } }] : undefined };
-    const rows = await this.prisma.objective.findMany({ where, orderBy: [{ year: "desc" }, { sourceId: "desc" }], include: { level: true, team: { select: { id: true, sourceId: true, name: true, strategicType: true } }, business: true, program: true, focusArea: true, type: true, recordStatus: true, corporateObjective: { select: { id: true, sourceId: true, objective: true } }, keyResults: { include: { cycle: true, direction: true, unit: true, resultStatus: true, recordStatus: true }, orderBy: [{ cycle: { sortOrder: "asc" } }, { sourceId: "asc" }] }, _count: { select: { initiatives: true, keyResults: true } } } });
+    const where: Prisma.ObjectiveWhereInput = { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, year: years.length ? { in: years } : undefined, ...this.scopeWhere(teamIds), OR: search.trim() ? [{ objective: { contains: search.trim(), mode: "insensitive" } }, { keyResults: { some: { keyResult: { contains: search.trim(), mode: "insensitive" } } } }] : undefined };
+    const rows = await this.prisma.objective.findMany({ where, orderBy: [{ year: "desc" }, { sourceId: "desc" }], include: { level: true, team: { select: { id: true, sourceId: true, name: true, strategicType: true } }, business: true, program: true, focusArea: true, type: true, recordStatus: true, corporateObjective: { select: { id: true, sourceId: true, objective: true } }, keyResults: { where: { deletedAt: null }, include: { cycle: true, direction: true, unit: true, resultStatus: true, recordStatus: true }, orderBy: [{ cycle: { sortOrder: "asc" } }, { sourceId: "asc" }] }, _count: { select: { initiatives: { where: { deletedAt: null } }, keyResults: { where: { deletedAt: null } } } } } });
     return rows.map(row => ({ ...row, sourceId: String(row.sourceId), corporateObjective: row.corporateObjective ? { ...row.corporateObjective, sourceId: String(row.corporateObjective.sourceId) } : null, keyResults: row.keyResults.map(kr => ({ ...kr, sourceId: String(kr.sourceId), baseline: kr.baseline === null ? null : Number(kr.baseline), target: kr.target === null ? null : Number(kr.target), actual: kr.actual === null ? null : Number(kr.actual), achievement: kr.achievement === null ? null : Number(kr.achievement) })) }));
   }
 
@@ -119,7 +119,7 @@ export class AnnualObjectivesRepository {
   }
 
   async update(id: string, input: Input, teamIds: string[] | null, userId: string | undefined, isAdmin: boolean) {
-    const current = await this.prisma.objective.findUnique({ where: { id } });
+    const current = await this.prisma.objective.findUnique({ where: { id, deletedAt: null } });
     if (!current || current.isSystemPlaceholder || current.consolidatedIntoId) throw new NotFoundException("No se encontró el objetivo anual");
     const merged: Input = { year: input.year ?? current.year, levelId: input.levelId ?? current.levelId, teamId: input.teamId === undefined ? current.teamId : input.teamId, corporateObjectiveId: input.corporateObjectiveId === undefined ? current.corporateObjectiveId : input.corporateObjectiveId };
     const currentLevel = await this.prisma.catalogValue.findUnique({ where: { id: current.levelId }, select: { code: true } });
@@ -145,7 +145,7 @@ export class AnnualObjectivesRepository {
   }
 
   async createKeyResult(objectiveId: string, input: Input, userId?: string) {
-    const objective = await this.prisma.objective.findFirst({ where: { id: objectiveId, isSystemPlaceholder: false, consolidatedIntoId: null } });
+    const objective = await this.prisma.objective.findFirst({ where: { id: objectiveId, deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null } });
     if (!objective) throw new NotFoundException("No se encontró el objetivo anual");
     const calculated = await this.keyResultData(input);
     const cycleId = this.text(input, "cycleId")!, keyResult = this.text(input, "keyResult")!, recordStatusId = this.text(input, "recordStatusId")!;
@@ -153,7 +153,7 @@ export class AnnualObjectivesRepository {
   }
 
   async updateKeyResult(id: string, input: Input, userId?: string) {
-    const current = await this.prisma.keyResult.findUnique({ where: { id } });
+    const current = await this.prisma.keyResult.findUnique({ where: { id, deletedAt: null } });
     if (!current) throw new NotFoundException("No se encontró el resultado clave");
     const calculated = await this.keyResultData(input, current);
     const data: Prisma.KeyResultUpdateInput = { direction: { connect: { id: calculated.directionId } }, target: calculated.target, actual: calculated.actual, achievement: calculated.achievement };

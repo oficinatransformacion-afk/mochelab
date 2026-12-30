@@ -32,7 +32,7 @@ export class DashboardRepository {
       orderBy: { startDate: "desc" },
       select: { id: true, name: true, status: { select: { code: true } } },
     });
-    const assignmentWhere = {
+    const assignmentWhere = { deletedAt: null,
       teamId: teamIds === null ? undefined : { in: teamIds },
       role: { name: { in: roleNames } },
       status: { code: "ACTIVO" },
@@ -48,8 +48,8 @@ export class DashboardRepository {
       this.prisma.personRole.findMany({where:assignmentWhere,distinct:["personId","roleId"],select:{personId:true,roleId:true}}),
       currentPeriod ? this.prisma.roleMaturity.findMany({ where: { periodId: currentPeriod.id, role: { name: { in: roleNames } } }, select: { personId:true,roleId:true,score: true, level: { select: { name: true } } } }) : Promise.resolve([]),
       currentPeriod ? this.prisma.teamMaturity.findMany({ where: { periodId: currentPeriod.id, teamId: teamIds === null ? undefined : { in: teamIds } }, select: { score: true, level: { select: { name: true } } } }) : Promise.resolve([]),
-      this.prisma.objective.findMany({ where: { isSystemPlaceholder: false, consolidatedIntoId: null, year: currentYear, teamId: teamIds === null ? undefined : { in: teamIds } }, select: { achievement: true, resultStatus: { select: { name: true } } } }),
-      this.prisma.initiative.findMany({ where: { year: currentYear, type: { code: "ESTRATEGICA", catalog: { code: "TIPO_INICIATIVA" } }, teamId: teamIds === null ? undefined : { in: teamIds } }, select: { status: { select: { name: true } }, projectedEconomicBenefit: true, actualEconomicBenefit: true } }),
+      this.prisma.objective.findMany({ where: { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, year: currentYear, teamId: teamIds === null ? undefined : { in: teamIds } }, select: { achievement: true, resultStatus: { select: { name: true } } } }),
+      this.prisma.initiative.findMany({ where: { deletedAt: null, year: currentYear, type: { code: "ESTRATEGICA", catalog: { code: "TIPO_INICIATIVA" } }, teamId: teamIds === null ? undefined : { in: teamIds } }, select: { status: { select: { name: true } }, projectedEconomicBenefit: true, actualEconomicBenefit: true } }),
     ]);
     const eligibleMaturityKeys=new Set(eligibleMaturityAssignments.map(item=>`${item.personId}|${item.roleId}`));
     const visibleRoleMaturities=roleMaturities.filter(item=>eligibleMaturityKeys.has(`${item.personId}|${item.roleId}`));

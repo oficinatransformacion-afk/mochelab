@@ -40,7 +40,7 @@ export class ProcessesRepository {
           responsiblePerson: { select: { id: true, names: true, position: true, email: true } },
           subprocesses: { orderBy: [{ sortOrder: "asc" }, { code: "asc" }], include: {
             responsiblePerson: { select: { id: true, names: true, position: true, email: true } },
-            initiatives: { include: { initiative: { select: { id: true, sourceId: true, name: true, year: true, productOwner: true, status: { select: { name: true } }, team: { select: { name: true } } } } }, orderBy: { createdAt: "asc" } },
+            initiatives: { where: { initiative: { deletedAt: null } }, include: { initiative: { select: { id: true, sourceId: true, name: true, year: true, productOwner: true, status: { select: { name: true } }, team: { select: { name: true } } } } }, orderBy: { createdAt: "asc" } },
           } },
         } },
       },
@@ -54,7 +54,7 @@ export class ProcessesRepository {
     this.prisma.requireConnection();
     const [people, initiatives, companies] = await Promise.all([
       this.prisma.person.findMany({ where: { status: { code: "ACTIVO" } }, select: { id: true, names: true, position: true, companyId: true }, orderBy: { names: "asc" } }),
-      this.prisma.initiative.findMany({ where: { year: { gte: new Date().getFullYear() - 1 } }, select: { id: true, sourceId: true, name: true, year: true }, orderBy: [{ year: "desc" }, { sourceId: "asc" }], take: 1000 }),
+      this.prisma.initiative.findMany({ where: { deletedAt: null, year: { gte: new Date().getFullYear() - 1 } }, select: { id: true, sourceId: true, name: true, year: true }, orderBy: [{ year: "desc" }, { sourceId: "asc" }], take: 1000 }),
       this.prisma.company.findMany({ select: { id: true, code: true, name: true }, orderBy: { name: "asc" } }),
     ]);
     return this.snapshot({ people, initiatives, companies });

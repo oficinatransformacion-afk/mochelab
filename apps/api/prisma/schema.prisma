@@ -321,6 +321,7 @@ model Team {
 }
 
 model PersonRole {
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
   id                         String                      @id @default(uuid()) @db.Uuid
   personId                   String                      @map("person_id") @db.Uuid
   roleId                     String                      @map("role_id") @db.Uuid
@@ -851,6 +852,7 @@ model RoleMasteryQualification {
 }
 
 model Objective {
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
   id                    String        @id @default(uuid()) @db.Uuid
   sourceId              BigInt        @unique @map("source_id")
   levelId               String        @map("level_id") @db.Uuid
@@ -913,6 +915,7 @@ model Objective {
 }
 
 model KeyResult {
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
   id                String              @id @default(uuid()) @db.Uuid
   sourceId          BigInt              @unique @map("source_id")
   objectiveId       String              @map("objective_id") @db.Uuid
@@ -964,6 +967,7 @@ model KeyResultProgress {
 }
 
 model Initiative {
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
   id                         String                  @id @default(uuid()) @db.Uuid
   sourceId                   BigInt                  @unique @map("source_id")
   teamId                     String?                 @map("team_id") @db.Uuid

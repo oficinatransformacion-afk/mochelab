@@ -1,3 +1,4 @@
+import { DeleteTransaction, TransactionTrash } from "../components/TransactionDeletion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { downloadCsv } from "../utils/csv";
 import { defaultRoleFilterIds } from "../utils/defaultRoleFilters";
@@ -419,6 +420,7 @@ export function AssignmentsPage() {
       description="Consulta colaboradores y gestiona sus roles, equipos y estado de incorporación."
       active="assignments"
     >
+      <TransactionTrash kinds={["assignments"]} refresh={load}/>
       {successToast && (
         <div role="status" aria-live="polite" className="fixed right-5 top-5 z-[100] max-w-md rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-4 font-semibold text-emerald-900 shadow-xl">
           <strong className="block">{successTitle}</strong>
@@ -865,6 +867,7 @@ export function AssignmentsPage() {
                 </div>
               </dl>
               {capability?.canEdit && needsDevelopmentPathActivation(x) && <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="mt-4 w-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 font-bold text-red-700">{x.developmentPathMode === "EXEMPT" ? "Activar ruta" : "Completar ruta"}</button>}
+              <DeleteTransaction kind="assignments" id={x.id} name={x.person.names + " · " + x.role.name} refresh={load}/>
             </article>
           ))}
         </div>
@@ -937,7 +940,7 @@ export function AssignmentsPage() {
                   <td>{x.onboardingStatus.name}</td>
                   <td>{x._count.courses}</td>
                   <td>{x.developmentPathMode === "EXEMPT" ? "Sin ruta" : needsDevelopmentPathActivation(x) ? "Ruta incompleta" : "Con ruta"}</td>
-                  <td>{capability?.canEdit && needsDevelopmentPathActivation(x) ? <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700">{x.developmentPathMode === "EXEMPT" ? "Activar ruta" : "Completar ruta"}</button> : <span className="text-slate-400">—</span>}</td>
+                  <td>{capability?.canEdit && needsDevelopmentPathActivation(x) ? <button type="button" onClick={()=>openDevelopmentPathActivation(x)} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-bold text-red-700">{x.developmentPathMode === "EXEMPT" ? "Activar ruta" : "Completar ruta"}</button> : null} <DeleteTransaction kind="assignments" id={x.id} name={x.person.names + " · " + x.role.name} refresh={load}/></td>
                 </tr>
               ))}
             </tbody>
