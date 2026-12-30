@@ -1,3 +1,4 @@
+import { DeleteTransaction } from "../components/TransactionDeletion";
 import { ChevronRight, Plus } from "lucide-react";
 import { displayKeyResults, type KeyResult } from "./keyResultGroups";
 
@@ -13,7 +14,7 @@ function ResultValues({ target, actual, achievement, unit }: Pick<KeyResult, "ta
   </dl>;
 }
 
-function ResultRow({ result, canEdit, edit }: { result: KeyResult; canEdit: boolean; edit: (result: KeyResult) => void }) {
+function ResultRow({ result, canEdit, edit , refresh}: { refresh?: () => Promise<void>; result: KeyResult; canEdit: boolean; edit: (result: KeyResult) => void }) {
   return <article className="grid gap-3 rounded-lg border bg-white p-3 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,0.8fr)_auto] sm:items-start">
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -25,11 +26,12 @@ function ResultRow({ result, canEdit, edit }: { result: KeyResult; canEdit: bool
     </div>
     <ResultValues target={result.target} actual={result.actual} achievement={result.achievement} unit={result.unit}/>
     <button type="button" disabled={!canEdit} onClick={() => edit(result)} aria-label={`Editar KR ${result.sourceId}`}
-      className="justify-self-start rounded-md px-2 py-1 text-xs font-bold text-emerald-700 disabled:opacity-40">Editar</button>
+      className="justify-self-start rounded-md px-2 py-1 text-xs font-bold text-emerald-700 disabled:opacity-40">Editar</button>{refresh && <DeleteTransaction kind="key-results" id={result.id} name={result.keyResult} refresh={refresh}/>}
   </article>;
 }
 
 type ListProps = {
+  refresh?: () => Promise<void>;
   results: KeyResult[];
   cycleFilter: string;
   canEdit: boolean;
@@ -38,7 +40,7 @@ type ListProps = {
   canCreate?: boolean;
 };
 
-export function ObjectiveKeyResults({ results, cycleFilter, canEdit, edit, add, canCreate }: ListProps) {
+export function ObjectiveKeyResults({ results, cycleFilter, canEdit, edit, add, canCreate, refresh }: ListProps) {
   const rows = displayKeyResults(results, cycleFilter);
   return <section>
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -53,7 +55,7 @@ export function ObjectiveKeyResults({ results, cycleFilter, canEdit, edit, add, 
     </p>}
     <div className="space-y-3">
       {rows.map(row => {
-        if ("individual" in row) return <ResultRow key={row.key} result={row.individual} canEdit={canEdit} edit={edit}/>;
+        if ("individual" in row) return <ResultRow refresh={refresh} key={row.key} result={row.individual} canEdit={canEdit} edit={edit}/>;
         const { quarters, accumulated } = row;
         const label = !accumulated ? "Sin avance reportado" : accumulated.method === "latest"
           ? `Último valor al ${accumulated.through}` : `Acumulado al ${accumulated.through}`;
@@ -70,7 +72,7 @@ export function ObjectiveKeyResults({ results, cycleFilter, canEdit, edit, add, 
             </div>
           </summary>
           <div className="space-y-2 border-t border-slate-200 bg-slate-50 p-2 sm:p-3">
-            {quarters.map(result => <ResultRow key={result.id} result={result} canEdit={canEdit} edit={edit}/>)}
+            {quarters.map(result => <ResultRow refresh={refresh} key={result.id} result={result} canEdit={canEdit} edit={edit}/>)}
           </div>
         </details>;
       })}

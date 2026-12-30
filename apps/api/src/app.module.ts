@@ -50,9 +50,11 @@ import { PortfolioExportService } from "./integrations/portfolio-export.service"
 import { ProcessesController } from "./processes/processes.controller";
 import { ProcessesRepository } from "./processes/processes.repository";
 
+import { TransactionsController } from "./transactions/transactions.controller";
+
 @Module({
   imports: [DatabaseModule],
-  controllers: [HealthController, AuthController, GoogleFormsIntegrationController, PortfolioExportController, AccessController, PermissionsController, MaturityController, SelfAssessmentController, DirectoryController, AcademyController, ObjectivesController, AnnualObjectivesController, InitiativesController, CatalogsController, UsersController, AuditController, TargetsController, DashboardController, JobsController, CommunicationsController, DataQualityController, ProcessesController],
+  controllers: [TransactionsController, HealthController, AuthController, GoogleFormsIntegrationController, PortfolioExportController, AccessController, PermissionsController, MaturityController, SelfAssessmentController, DirectoryController, AcademyController, ObjectivesController, AnnualObjectivesController, InitiativesController, CatalogsController, UsersController, AuditController, TargetsController, DashboardController, JobsController, CommunicationsController, DataQualityController, ProcessesController],
   providers: [
     AccessService,
     MaturityScoringService,

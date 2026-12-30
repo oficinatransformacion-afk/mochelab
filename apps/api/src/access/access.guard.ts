@@ -26,7 +26,7 @@ export class AccessGuard implements CanActivate {
     const claims=bearer?this.auth?.verifySession(bearer)??null:null;
     if(claims){request.headers["x-mochelab-demo-profile"]=claims.profile;request.headers["x-mochelab-demo-user-email"]=claims.email}
     const rawProfile = (claims?.profile??request.header("x-mochelab-demo-profile"))?.toUpperCase();
-    if (process.env.NODE_ENV === "production"&&!claims) throw new UnauthorizedException("Debes iniciar sesión");
+    if ((process.env.NODE_ENV === "production" || requiredProfile === "SYSTEM") && !claims) throw new UnauthorizedException("Debes iniciar sesión");
     if (!rawProfile) {
       throw new UnauthorizedException("Falta el perfil de desarrollo");
     }

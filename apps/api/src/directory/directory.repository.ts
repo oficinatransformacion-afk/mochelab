@@ -109,7 +109,7 @@ export class DirectoryRepository {
 
   async listAssignments(filters:{search?:string;teamIds?:string[];roleIds?:string[];statusIds?:string[];statusCodes?:string[];onboardingStatusIds?:string[];developmentPathModes?:string[];page?:number;pageSize?:number},teamIds:string[]|null=null){
     const term=filters.search?.trim();
-    const where:any={teamId:filters.teamIds?.length?{in:filters.teamIds}:undefined,roleId:filters.roleIds?.length?{in:filters.roleIds}:undefined,statusId:filters.statusIds?.length?{in:filters.statusIds}:undefined,status:filters.statusCodes?.length?{code:{in:filters.statusCodes}}:undefined,onboardingStatusId:filters.onboardingStatusIds?.length?{in:filters.onboardingStatusIds}:undefined,developmentPathMode:filters.developmentPathModes?.length?{in:filters.developmentPathModes}:undefined,AND:teamIds===null?undefined:[{teamId:{in:teamIds}}],OR:term?[{person:{names:{contains:term,mode:"insensitive"}}},{person:{dni:{contains:term,mode:"insensitive"}}},{role:{name:{contains:term,mode:"insensitive"}}},{team:{sourceId:{contains:term,mode:"insensitive"}}}]:undefined};
+    const where:any={deletedAt:null,teamId:filters.teamIds?.length?{in:filters.teamIds}:undefined,roleId:filters.roleIds?.length?{in:filters.roleIds}:undefined,statusId:filters.statusIds?.length?{in:filters.statusIds}:undefined,status:filters.statusCodes?.length?{code:{in:filters.statusCodes}}:undefined,onboardingStatusId:filters.onboardingStatusIds?.length?{in:filters.onboardingStatusIds}:undefined,developmentPathMode:filters.developmentPathModes?.length?{in:filters.developmentPathModes}:undefined,AND:teamIds===null?undefined:[{teamId:{in:teamIds}}],OR:term?[{person:{names:{contains:term,mode:"insensitive"}}},{person:{dni:{contains:term,mode:"insensitive"}}},{role:{name:{contains:term,mode:"insensitive"}}},{team:{sourceId:{contains:term,mode:"insensitive"}}}]:undefined};
     const include={person:{include:{company:true}},role:{include:{roleCourses:{where:{active:true},select:{courseId:true}}}},team:{include:{program:true}},status:true,onboardingStatus:true,maturityModels:{where:{active:true},include:{assessmentModel:{select:{id:true,name:true}}}},courses:{select:{courseId:true}},_count:{select:{courses:true}}} as const,orderBy=[{role:{name:"asc"}},{person:{names:"asc"}},{team:{sourceId:"asc"}}] as any;
     if(!filters.page)return this.prisma.personRole.findMany({where,include,orderBy});
     const page=Math.max(1,filters.page),pageSize=Math.min(100,Math.max(1,filters.pageSize??25));
@@ -124,7 +124,7 @@ export class DirectoryRepository {
     const results:{id:string;ok:boolean;message:string}[]=[];
     for(const id of [...new Set(input.ids)]){
       try{
-        const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,person:true,role:true,team:true}});if(!current)throw new Error("No se encontró la asignación");
+        const current=await this.prisma.personRole.findUnique({where:{id,deletedAt:null},include:{status:true,person:true,role:true,team:true}});if(!current)throw new Error("No se encontró la asignación");
         if(teamIds!==null&&!teamIds.includes(current.teamId))throw new Error("La asignación no pertenece a tus equipos autorizados");
         const closes=status&&status.code!=="ACTIVO";const endDate=closes?(input.endDate?new Date(input.endDate):new Date()):status?.code==="ACTIVO"?null:current.endDate;
         if(endDate&&current.startDate&&endDate<current.startDate)throw new Error("La fecha final es anterior a la fecha inicial");
@@ -303,7 +303,7 @@ export class DirectoryRepository {
   }
 
   async updateAssignment(id:string,input:Record<string,unknown>,administratorId:string,teamIds:string[]|null=null){
-    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,onboardingStatus:true}});if(!current)throw new NotFoundException("No se encontró la asignación");
+    const current=await this.prisma.personRole.findUnique({where:{id,deletedAt:null},include:{status:true,onboardingStatus:true}});if(!current)throw new NotFoundException("No se encontró la asignación");
     if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
     const statusId=this.text(input,"statusId")!,onboardingStatusId=this.text(input,"onboardingStatusId")!;
     const [status,onboarding]=await Promise.all([this.prisma.catalogValue.findFirst({where:{id:statusId,catalog:{code:"ESTADO_ASIGNACION"}}}),this.prisma.catalogValue.findFirst({where:{id:onboardingStatusId,catalog:{code:"ESTADO_ONBOARDING"}}})]);if(!status||!onboarding)throw new BadRequestException("Estado de asignación u onboarding inválido");
@@ -316,7 +316,7 @@ export class DirectoryRepository {
   async activateDevelopmentPath(id:string,modelIds:string[],administratorId:string,teamIds:string[]|null=null){
     const selectedModelIds=[...new Set(modelIds.filter(value=>typeof value==="string"&&Boolean(value.trim())).map(value=>value.trim()))];
     if(!selectedModelIds.length)throw new BadRequestException("Selecciona al menos un modelo de madurez aplicable");
-    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,onboardingStatus:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
+    const current=await this.prisma.personRole.findUnique({where:{id,deletedAt:null},include:{status:true,onboardingStatus:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
     if(!current)throw new NotFoundException("No se encontró la asignación");
     if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
     if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
@@ -357,7 +357,7 @@ export class DirectoryRepository {
   }
 
   async previewDevelopmentPath(id:string,teamIds:string[]|null=null){
-    const current=await this.prisma.personRole.findUnique({where:{id},include:{status:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
+    const current=await this.prisma.personRole.findUnique({where:{id,deletedAt:null},include:{status:true,person:true,role:true,team:true,maturityModels:{where:{active:true}},_count:{select:{courses:true}}}});
     if(!current)throw new NotFoundException("No se encontró la asignación");
     if(teamIds!==null&&!teamIds.includes(current.teamId))throw new ForbiddenException("La asignación no pertenece a tus equipos autorizados");
     if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
