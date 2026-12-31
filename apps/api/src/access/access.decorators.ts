@@ -3,6 +3,9 @@ import { SetMetadata } from "@nestjs/common";
 export const REQUIRED_PROFILE_KEY = "mochelab.requiredProfile";
 
 export const AdminOnly = () => SetMetadata(REQUIRED_PROFILE_KEY, "ADMIN");
+export const SystemOnly = () => SetMetadata(REQUIRED_PROFILE_KEY, "SYSTEM");
+export const AllowProfiles = (...profiles: ("COLABORADOR" | "FACILITADOR" | "ADMIN" | "SYSTEM")[]) =>
+  SetMetadata(REQUIRED_PROFILE_KEY, profiles);
 
 export const SIGNED_SESSION_KEY = "mochelab.signedSession";
 export const RequireSignedSession = () => SetMetadata(SIGNED_SESSION_KEY, true);

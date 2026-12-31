@@ -13,9 +13,19 @@ export function moduleForPath(path:string):ModuleCode|null{
   if(path.startsWith("/madurez"))return"MADUREZ";
   if(path==="/configuracion/catalogos"||path==="/configuracion/maestros")return"CATALOGOS";
   if(path==="/configuracion/usuarios"||path==="/configuracion/cuentas"||path==="/configuracion/comunicaciones"||path==="/comunicaciones")return"USUARIOS";
-  if(path==="/configuracion/auditoria"||path==="/calidad-datos")return"AUDITORIA";
+  if(path==="/configuracion/auditoria")return"AUDITORIA";
+  if(path==="/calidad-datos")return"PROCESOS";
   if(path==="/configuracion/jobs"||path==="/configuracion/migraciones")return"MIGRACIONES";
   return null;
 }
 
-export function isAdministratorPath(path:string){return path.startsWith("/configuracion/")||path==="/calidad-datos"||path.startsWith("/madurez/calibracion")||path==="/madurez/periodos"||path==="/madurez/configuracion"}
+export function isSystemPath(path: string) {
+  return (path.startsWith("/configuracion/") && path !== "/configuracion/procesos")
+    || path === "/comunicaciones"
+    || path.startsWith("/madurez/calibracion")
+    || ["/madurez/asistida", "/madurez/periodos", "/madurez/configuracion"].includes(path);
+}
+
+export function isParticipantPath(path: string, personId?: string | null) {
+  return path === "/madurez" || path === "/cuenta/contrasena" || Boolean(personId && path === "/personas/" + personId);
+}

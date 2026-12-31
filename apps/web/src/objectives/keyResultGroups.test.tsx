@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ObjectiveKeyResults } from "./ObjectiveKeyResults";
 import { displayKeyResults, type KeyResult } from "./keyResultGroups";
+
+vi.mock("../../src/components/TransactionDeletion", () => ({ DeleteTransaction: () => null }));
 
 const catalog = (code: string) => ({ id: code, code, name: code });
 

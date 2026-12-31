@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardList, SlidersHorizontal, Trophy, UserRound, X } from "lucide-react";
 import { EmptyState, ErrorState, LoadingState } from "../components/AsyncState";
 import { MultiSelect } from "../components/MultiSelect";
-import { apiUrl, demoHeaders, demoProfile } from "../directory/DirectoryShell";
+import { apiUrl, demoHeaders } from "../directory/DirectoryShell";
+import { useCapabilities } from "../access/CapabilitiesContext";
 import { downloadCsv } from "../utils/csv";
 import { defaultRoleFilterIds } from "../utils/defaultRoleFilters";
 import { compareRoleThenPerson } from "../utils/ordering";
@@ -161,7 +162,8 @@ function TeamConsolidation({ period, teams, onSaved }: {
 
 
 export function TeamMaturityPage() {
-  const isAdministrator = demoProfile === "ADMIN" || demoProfile === "SYSTEM";
+  const { access } = useCapabilities();
+  const canManageMaturity = access?.profile === "SYSTEM";
   const query = new URLSearchParams(location.search);
   const split = (key: string) => query.get(key)?.split(",").filter(Boolean) ?? [];
   const [tab, setTab] = useState<Tab>(() => tabs.find(([id]) => id === query.get("tab"))?.[0] ?? "summary");
@@ -298,7 +300,7 @@ export function TeamMaturityPage() {
     }),
   };
   const roleTable: Table = {
-    headers: isAdministrator ? [...tableRoleHeaders, "Acción"] : tableRoleHeaders,
+    headers: canManageMaturity ? [...tableRoleHeaders, "Acción"] : tableRoleHeaders,
     rows: visibleEntries.map(entry => {
       const result = entry.result;
       const status = entryStatus(entry);
@@ -308,7 +310,7 @@ export function TeamMaturityPage() {
         result ? levelName(result.level) : "—",
         badge(status, isCalibrated(result) ? "green" : result?.legacyRecord ? "slate" : "amber"),
       ];
-      if (isAdministrator) cells.push(result ? {
+      if (canManageMaturity) cells.push(result ? {
         value: "",
         node: <a href={`/madurez/calibracion?id=${result.id}`} className="font-bold text-emerald-800 underline">
           {currentPeriod?.status === "CALIBRACION" && matchesRoleView(entry, "READY") ? "Calibrar" : "Ver detalle"}
@@ -461,7 +463,7 @@ export function TeamMaturityPage() {
           </>}
 
           {tab === "teams" && <>
-            {isAdministrator && currentPeriod && <TeamConsolidation key={currentPeriod.id} period={currentPeriod} teams={periodTeamOptions}
+            {canManageMaturity && currentPeriod && <TeamConsolidation key={currentPeriod.id} period={currentPeriod} teams={periodTeamOptions}
               onSaved={result => setTeams(current => [...current.filter(row => row.id !== result.id), result])}/>}
             <Card title="Madurez por equipo" subtitle="Puntajes consolidados del período consultado.">
               <ResultsTable table={teamTable}/>

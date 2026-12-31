@@ -4,9 +4,11 @@ import {
   Database, FileCog, Gauge, GraduationCap, Home, ListChecks,
   KeyRound, LogOut, Mail, Map, Network, PanelLeftClose, PanelLeftOpen, Settings2, ShieldCheck, Target, Users, UsersRound, Workflow,
 } from "lucide-react";
+import { PROFILE_NAMES } from "@mochelab/shared";
 import { demoHeaders } from "../directory/DirectoryShell";
 import { endDemoSession } from "../access/demoSession";
 import { useCapabilities } from "../access/CapabilitiesContext";
+import { isSystemPath } from "../access/routeAccess";
 
 type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 type Profile = "COLABORADOR" | "FACILITADOR" | "ADMIN" | "SYSTEM";
@@ -20,7 +22,12 @@ const groups: { label: string; links: Link[]; profiles?: Profile[] }[] = [
     { label: "Rutas de aprendizaje", href: "/rutas", icon: GraduationCap, module: "CURSOS" },
   ] },
   { label: "Madurez", links: [
-    { label: "Evaluaciones", href: "/madurez", icon: ListChecks, module: "MADUREZ" }, { label: "Evaluación asistida", href: "/madurez/asistida", icon: ListChecks, module: "MADUREZ", profiles:["FACILITADOR","ADMIN","SYSTEM"] }, { label: "Calibraciones", href: "/madurez/calibraciones", icon: Award, module: "MADUREZ", profiles: ["ADMIN","SYSTEM"] }, { label: "Resultados", href: "/madurez/equipos", icon: Gauge, module: "MADUREZ",profiles:["FACILITADOR","ADMIN","SYSTEM"] },
+    { label: "Evaluaciones", href: "/madurez", icon: ListChecks, module: "MADUREZ", profiles: ["COLABORADOR"] },
+    { label: "Evaluación asistida", href: "/madurez/asistida", icon: ListChecks, module: "MADUREZ", profiles: ["SYSTEM"] },
+    { label: "Calibraciones", href: "/madurez/calibraciones", icon: Award, module: "MADUREZ", profiles: ["SYSTEM"] },
+    { label: "Resultados de madurez", href: "/madurez/equipos", icon: Gauge, module: "MADUREZ", profiles: ["FACILITADOR", "ADMIN", "SYSTEM"] },
+    { label: "Períodos", href: "/madurez/periodos", icon: CalendarRange, module: "MADUREZ", profiles: ["SYSTEM"] },
+    { label: "Formulario", href: "/madurez/configuracion", icon: FileCog, module: "MADUREZ", profiles: ["SYSTEM"] },
   ] },
   { label: "Estrategia", links: [
     { label: "Objetivos y KR", href: "/objetivos", icon: Target, module: "OBJETIVOS" }, { label: "Portafolio", href: "/portafolio", icon: BriefcaseBusiness, module: "PORTAFOLIO" }, { label: "Metas", href: "/objetivos/metas", icon: BarChart3, module: "METAS" },
@@ -28,7 +35,7 @@ const groups: { label: string; links: Link[]; profiles?: Profile[] }[] = [
   { label: "Administración", profiles: ["ADMIN","SYSTEM"], links: [
     { label: "Maestros", href: "/configuracion/maestros", icon: Database, module: "CATALOGOS" }, { label: "Procesos", href: "/configuracion/procesos", icon: Workflow, module: "PROCESOS" }, { label: "Mallas por rol", href: "/configuracion/mallas", icon: Map, module: "CURSOS" }, { label: "Catálogos", href: "/configuracion/catalogos", icon: Settings2, module: "CATALOGOS" },
     { label: "Permisos por perfil", href: "/configuracion/usuarios", icon: ShieldCheck, module: "USUARIOS" }, { label: "Cuentas y equipos", href: "/configuracion/cuentas", icon: Building2, module: "USUARIOS" }, { label: "Cola de comunicaciones", href: "/comunicaciones", icon: Mail, module: "USUARIOS" }, { label: "Plantillas de comunicaciones", href: "/configuracion/comunicaciones", icon: FileCog, module: "USUARIOS" },
-    { label: "Auditoría", href: "/configuracion/auditoria", icon: FileCog, module: "AUDITORIA" }, { label: "Calidad de datos", href: "/calidad-datos", icon: Network, module: "AUDITORIA" }, { label: "Procesos", href: "/configuracion/jobs", icon: CalendarRange, module: "MIGRACIONES" },
+    { label: "Auditoría", href: "/configuracion/auditoria", icon: FileCog, module: "AUDITORIA" }, { label: "Calidad de datos", href: "/calidad-datos", icon: Network, module: "PROCESOS" }, { label: "Procesos", href: "/configuracion/jobs", icon: CalendarRange, module: "MIGRACIONES" },
   ] },
 ];
 
@@ -64,7 +71,9 @@ export function GlobalNavigation() {
         {status==="error"&&<div className="rounded-lg bg-red-950/60 px-3 py-3 text-sm text-red-200"><p>{error}</p><button type="button" onClick={reload} className="mt-2 font-bold underline">Reintentar</button></div>}
         {groups.map(group => {
           const groupAllowed = !group.profiles || Boolean(access&&group.profiles.includes(access.profile));
-          const links = groupAllowed ? group.links.filter(link => visible(link.module)&&(!link.profiles||Boolean(access&&link.profiles.includes(access.profile)))) : [];
+          const links = groupAllowed ? group.links.filter(link => visible(link.module)
+            && (!isSystemPath(link.href) || access?.profile === "SYSTEM")
+            && (!link.profiles || Boolean(access && link.profiles.includes(access.profile)))) : [];
           const sectionOpen = collapsed || (expanded[group.label] ?? false);
           return links.length ? <section key={group.label} className="app-nav-group">
             <button type="button" className="app-nav-heading" aria-expanded={sectionOpen} aria-controls={`nav-${group.label}`} onClick={() => toggle(group.label)}><span>{group.label}</span><span className={`app-nav-chevron ${sectionOpen ? "open" : ""}`}>⌄</span></button>
@@ -75,7 +84,7 @@ export function GlobalNavigation() {
           </section> : null;
         })}
       </nav>
-      <div className="app-profile"><div className="app-sidebar-account"><span className="app-account-avatar" aria-hidden="true">{accountEmail.charAt(0).toUpperCase() || "U"}</span><div className="app-profile-copy min-w-0"><span>{access?.profile === "SYSTEM" ? "System" : access?.profile === "ADMIN" ? "Admin" : access?.profile==="FACILITADOR"?"Facilitador":"Colaborador"}</span><small title={accountEmail}>{accountEmail || "Permisos aplicados"}</small></div></div><div className="app-account-actions"><a href="/cuenta/contrasena" className="app-account-action" title={collapsed ? "Cambiar contraseña" : undefined} aria-label="Cambiar contraseña"><KeyRound size={16}/><span className="app-account-label">Cambiar contraseña</span></a><button type="button" className="app-account-action app-account-action-danger" onClick={logout} title={collapsed ? "Cerrar sesión" : undefined} aria-label="Cerrar sesión"><LogOut size={16}/><span className="app-account-label">Cerrar sesión</span></button></div></div>
+      <div className="app-profile"><div className="app-sidebar-account"><span className="app-account-avatar" aria-hidden="true">{accountEmail.charAt(0).toUpperCase() || "U"}</span><div className="app-profile-copy min-w-0"><span>{access ? PROFILE_NAMES[access.profile] : ""}</span><small title={accountEmail}>{accountEmail || "Permisos aplicados"}</small></div></div><div className="app-account-actions"><a href="/cuenta/contrasena" className="app-account-action" title={collapsed ? "Cambiar contraseña" : undefined} aria-label="Cambiar contraseña"><KeyRound size={16}/><span className="app-account-label">Cambiar contraseña</span></a><button type="button" className="app-account-action app-account-action-danger" onClick={logout} title={collapsed ? "Cerrar sesión" : undefined} aria-label="Cerrar sesión"><LogOut size={16}/><span className="app-account-label">Cerrar sesión</span></button></div></div>
     </aside>
   </>;
 }

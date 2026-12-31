@@ -22,4 +22,4 @@ export const MODULES: ModuleDefinition[] = [
   { code: "AUDITORIA", name: "Auditoría", route: "/configuracion/auditoria", icon: "history", sortOrder: 110 },
 ];
 
-export const USER_WRITABLE_MODULES = new Set(["ASIGNACIONES", "MADUREZ", "OBJETIVOS", "PORTAFOLIO"]);
+export const OPERATIONAL_WRITE_MODULES = new Set(["ASIGNACIONES", "CURSOS", "OBJETIVOS", "PORTAFOLIO"]);

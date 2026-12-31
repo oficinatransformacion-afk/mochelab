@@ -87,7 +87,7 @@ export function planTeamReviews(assignments: ReviewAssignment[], configuredRoles
         if (candidate.personId === subject.personId || !candidate.person.userId) {
           issues.push({ team, reason: candidate.personId === subject.personId
             ? `${label} coincide con la persona evaluada`
-            : `${candidate.person.names} (${label}) no tiene una cuenta activa vinculada` });
+            : `${candidate.person.names} (${label}) no tiene una cuenta activa de Participante vinculada` });
           continue;
         }
         representatives.push({ candidate, role: teamReviewRole(candidate.role.name)! });

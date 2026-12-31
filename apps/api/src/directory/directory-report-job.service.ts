@@ -11,6 +11,7 @@ type ReportJobStatus = "QUEUED" | "PROCESSING" | "READY" | "FAILED";
 type ReportJob = {
   id: string;
   ownerId: string;
+  teamScope: string[] | null;
   status: ReportJobStatus;
   progress: number;
   createdAt: Date;
@@ -49,12 +50,14 @@ export class DirectoryReportJobService {
     actor: string;
   }): Promise<ReportJobView> {
     await this.cleanupExpired();
-    const existing = [...this.jobs.values()].find(job => job.ownerId === input.userId && ["QUEUED", "PROCESSING"].includes(job.status));
+    const existing = [...this.jobs.values()].find(job => job.ownerId === input.userId
+      && this.scopeAllows(job, input.teamScope) && ["QUEUED", "PROCESSING"].includes(job.status));
     if (existing) return this.view(existing);
     const now = new Date();
     const job: ReportJob = {
       id: randomUUID(),
       ownerId: input.userId,
+      teamScope: input.teamScope,
       status: "QUEUED",
       progress: 5,
       createdAt: now,
@@ -69,14 +72,14 @@ export class DirectoryReportJobService {
     return this.view(job);
   }
 
-  async status(id: string, ownerId: string): Promise<ReportJobView> {
+  async status(id: string, ownerId: string, teamScope: string[] | null = null): Promise<ReportJobView> {
     await this.cleanupExpired();
-    return this.view(this.ownedJob(id, ownerId));
+    return this.view(this.ownedJob(id, ownerId, teamScope));
   }
 
-  async download(id: string, ownerId: string) {
+  async download(id: string, ownerId: string, teamScope: string[] | null = null) {
     await this.cleanupExpired();
-    const job = this.ownedJob(id, ownerId);
+    const job = this.ownedJob(id, ownerId, teamScope);
     if (job.status !== "READY" || !job.filePath || !job.filename) {
       throw new ConflictException(job.status === "FAILED" ? job.error ?? "El reporte no pudo generarse" : "El reporte todavía no está listo");
     }
@@ -119,9 +122,13 @@ export class DirectoryReportJobService {
     }
   }
 
-  private ownedJob(id: string, ownerId: string) {
+  private scopeAllows(job: ReportJob, teamScope: string[] | null) {
+    return teamScope === null || (job.teamScope !== null && job.teamScope.every(teamId => teamScope.includes(teamId)));
+  }
+
+  private ownedJob(id: string, ownerId: string, teamScope: string[] | null) {
     const job = this.jobs.get(id);
-    if (!job || job.ownerId !== ownerId) throw new NotFoundException("No se encontró la solicitud de reporte");
+    if (!job || job.ownerId !== ownerId || !this.scopeAllows(job, teamScope)) throw new NotFoundException("No se encontró la solicitud de reporte");
     return job;
   }
 

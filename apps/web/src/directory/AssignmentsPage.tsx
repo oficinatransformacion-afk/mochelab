@@ -601,7 +601,7 @@ export function AssignmentsPage() {
                 options={options.people}
                   placeholder="Busca por nombre, DNI, correo o empresa"
                 />
-              {!isAdmin&&<p className="-mt-2 text-xs text-slate-500">Puedes seleccionar cualquier persona activa de la organización. La asignación solo podrá realizarse en uno de tus equipos.</p>}
+              {!isAdmin&&<p className="-mt-2 text-xs text-slate-500">Puedes seleccionar personas vinculadas a tus equipos y asignarlas dentro de esos equipos.</p>}
               <div className="grid gap-4 md:grid-cols-2">
                 <SearchableSelect
                   label="Rol"

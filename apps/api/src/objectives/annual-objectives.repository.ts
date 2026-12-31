@@ -50,18 +50,8 @@ export class AnnualObjectivesRepository {
     if (!value || !allowed.includes(value.code)) throw new BadRequestException("El nivel debe ser Corporativo, Negocio o Programa");
     return value;
   }
-  private scopeWhere(teamIds: string[] | null): Prisma.ObjectiveWhereInput {
-    if (teamIds === null) return {};
-    return { OR: [
-      { teamId: { in: teamIds } },
-      { program: { teams: { some: { id: { in: teamIds } } } } },
-      { level: { code: "CORPORATIVO" } },
-    ] };
-  }
-  private async assertScope(programId: string | null, teamIds: string[] | null) {
-    if (teamIds === null || !programId) return;
-    const allowed = await this.prisma.program.count({ where: { id: programId, teams: { some: { id: { in: teamIds } } } } });
-    if (!allowed) throw new BadRequestException("El programa no está permitido para esta cuenta");
+  private scopeWhere(teamIds: string[] | null): Pick<Prisma.ObjectiveWhereInput, "teamId"> {
+    return teamIds === null ? {} : { teamId: { in: teamIds } };
   }
   private async validateObjective(input: Input, isAdmin: boolean, allowHistoricalEquipo = false) {
     const year = this.number(input, "year", true)!;
@@ -94,7 +84,6 @@ export class AnnualObjectivesRepository {
   }
 
   async options(teamIds: string[] | null = null) {
-    const allowedProgramWhere = teamIds === null ? {} : { teams: { some: { id: { in: teamIds } } } };
     const [values, teams, corporateObjectives] = await Promise.all([
       this.prisma.catalogValue.findMany({ where: { active: true, catalog: { code: { in: ["NIVEL_OBJETIVO", "AREA_ENFOQUE", "CICLO", "DIRECCION_INDICADOR", "TIPO_OBJETIVO", "UNIDAD_KR", "ESTADO_RESULTADO_CLAVE", "ESTADO_REGISTRO_OBJETIVO"] } } }, orderBy: [{ catalog: { code: "asc" } }, { sortOrder: "asc" }, { name: "asc" }], select: { id: true, code: true, name: true, catalog: { select: { code: true } } } }),
       this.prisma.team.findMany({ where: { status: { code: "ACTIVO" }, id: teamIds === null ? undefined : { in: teamIds } }, orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, name: true, strategicType: true } }),
@@ -126,7 +115,7 @@ export class AnnualObjectivesRepository {
 
   async create(input: Input, teamIds: string[] | null, userId: string | undefined, isAdmin: boolean) {
     const validated = await this.validateObjective(input, isAdmin);
-    if (teamIds !== null && validated.teamId && !teamIds.includes(validated.teamId)) throw new BadRequestException("El equipo no está permitido para esta cuenta");
+    if (teamIds !== null && (!validated.teamId || !teamIds.includes(validated.teamId))) throw new BadRequestException("El equipo no está permitido para esta cuenta");
     const objective = this.text(input, "objective")!;
     const focusAreaId = this.text(input, "focusAreaId")!;
     const typeId = this.text(input, "typeId")!;
@@ -141,13 +130,13 @@ export class AnnualObjectivesRepository {
   }
 
   async update(id: string, input: Input, teamIds: string[] | null, userId: string | undefined, isAdmin: boolean) {
-    const current = await this.prisma.objective.findUnique({ where: { id, deletedAt: null } });
+    const current = await this.prisma.objective.findUnique({ where: { id, deletedAt: null, ...this.scopeWhere(teamIds) } });
     if (!current || current.isSystemPlaceholder || current.consolidatedIntoId) throw new NotFoundException("No se encontró el objetivo anual");
     const merged: Input = { year: input.year ?? current.year, levelId: input.levelId ?? current.levelId, focusAreaId: input.focusAreaId === undefined ? current.focusAreaId : input.focusAreaId, teamId: input.teamId === undefined ? current.teamId : input.teamId, corporateObjectiveId: input.corporateObjectiveId === undefined ? current.corporateObjectiveId : input.corporateObjectiveId };
     const currentLevel = await this.prisma.catalogValue.findUnique({ where: { id: current.levelId }, select: { code: true } });
     const requestedLevelId = String(merged.levelId ?? "");
     const validated = await this.validateObjective(merged, isAdmin, currentLevel?.code === "EQUIPO" && requestedLevelId === current.levelId);
-    if (teamIds !== null && validated.teamId && !teamIds.includes(validated.teamId)) throw new BadRequestException("El equipo no está permitido para esta cuenta");
+    if (teamIds !== null && (!validated.teamId || !teamIds.includes(validated.teamId))) throw new BadRequestException("El equipo no está permitido para esta cuenta");
     const data: Prisma.ObjectiveUpdateInput = { year: validated.year, level: { connect: { id: validated.levelId } }, team: validated.teamId ? { connect: { id: validated.teamId } } : { disconnect: true }, business: { disconnect: true }, program: { disconnect: true }, corporateObjective: validated.corporateObjectiveId ? { connect: { id: validated.corporateObjectiveId } } : { disconnect: true }, parent: validated.corporateObjectiveId ? { connect: { id: validated.corporateObjectiveId } } : { disconnect: true } };
     if (validated.level.code === "NEGOCIO" && current.parentId && current.parentId !== current.corporateObjectiveId) {
       const legacyParent = await this.prisma.objective.findUnique({ where: { id: current.parentId }, select: { level: { select: { code: true } } } });
@@ -157,7 +146,7 @@ export class AnnualObjectivesRepository {
     if (input.focusAreaId !== undefined) data.focusArea = { connect: { id: this.text(input, "focusAreaId")! } };
     if (input.typeId !== undefined) data.type = { connect: { id: this.text(input, "typeId")! } };
     if (input.recordStatusId !== undefined) data.recordStatus = { connect: { id: this.text(input, "recordStatusId")! } };
-    return this.prisma.$transaction(async tx => { const row = await tx.objective.update({ where: { id }, data }); await tx.audit.create({ data: { occurredAt: new Date(), userId, action: "UPDATE", entity: "ANNUAL_OBJECTIVE", recordId: id, oldValue: this.snapshot(current), newValue: this.snapshot(row), result: "OK", origin: "WEB" } }); return { ...row, sourceId: String(row.sourceId) }; });
+    return this.prisma.$transaction(async tx => { const row = await tx.objective.update({ where: { id, deletedAt: null, consolidatedIntoId: null, ...this.scopeWhere(teamIds) }, data }); await tx.audit.create({ data: { occurredAt: new Date(), userId, action: "UPDATE", entity: "ANNUAL_OBJECTIVE", recordId: id, oldValue: this.snapshot(current), newValue: this.snapshot(row), result: "OK", origin: "WEB" } }); return { ...row, sourceId: String(row.sourceId) }; });
   }
 
   private async keyResultData(input: Input, current?: { directionId: string; target: Prisma.Decimal | null; actual: Prisma.Decimal | null }) {
@@ -170,16 +159,16 @@ export class AnnualObjectivesRepository {
     return { directionId, target, actual, achievement };
   }
 
-  async createKeyResult(objectiveId: string, input: Input, userId?: string) {
-    const objective = await this.prisma.objective.findFirst({ where: { id: objectiveId, deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null } });
+  async createKeyResult(objectiveId: string, input: Input, userId?: string, teamIds: string[] | null = null) {
+    const objective = await this.prisma.objective.findFirst({ where: { id: objectiveId, deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, ...this.scopeWhere(teamIds) } });
     if (!objective) throw new NotFoundException("No se encontró el objetivo anual");
     const calculated = await this.keyResultData(input);
     const cycleId = this.text(input, "cycleId")!, keyResult = this.text(input, "keyResult")!, recordStatusId = this.text(input, "recordStatusId")!;
     return this.prisma.$transaction(async tx => { const maximum = await tx.keyResult.aggregate({ _max: { sourceId: true } }); const row = await tx.keyResult.create({ data: { sourceId: (maximum._max.sourceId ?? 0n) + 1n, objectiveId, cycleId, keyResult, directionId: calculated.directionId, unitId: this.text(input, "unitId", false), baseline: this.number(input, "baseline"), baselineDate: this.date(input, "baselineDate"), target: calculated.target, actual: calculated.actual, cutoffDate: this.date(input, "cutoffDate"), resultStatusId: this.text(input, "resultStatusId", false), recordStatusId, achievement: calculated.achievement } }); await tx.audit.create({ data: { occurredAt: new Date(), userId, action: "CREATE", entity: "KEY_RESULT", recordId: row.id, newValue: this.snapshot(row), result: "OK", origin: "WEB" } }); return { ...row, sourceId: String(row.sourceId) }; }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
-  async updateKeyResult(id: string, input: Input, userId?: string) {
-    const current = await this.prisma.keyResult.findUnique({ where: { id, deletedAt: null } });
+  async updateKeyResult(id: string, input: Input, userId?: string, teamIds: string[] | null = null) {
+    const current = await this.prisma.keyResult.findUnique({ where: { id, deletedAt: null, objective: { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, ...this.scopeWhere(teamIds) } } });
     if (!current) throw new NotFoundException("No se encontró el resultado clave");
     const calculated = await this.keyResultData(input, current);
     const data: Prisma.KeyResultUpdateInput = { direction: { connect: { id: calculated.directionId } }, target: calculated.target, actual: calculated.actual, achievement: calculated.achievement };

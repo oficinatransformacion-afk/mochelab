@@ -48,6 +48,13 @@ export const ModuleCapabilitySchema = z.object({
 
 export type ModuleCapability = z.infer<typeof ModuleCapabilitySchema>;
 
+export const PROFILE_NAMES = {
+  SYSTEM: "SYSTEM",
+  ADMIN: "Administrador",
+  FACILITADOR: "Gestor de equipos",
+  COLABORADOR: "Participante",
+} as const;
+
 export const UserCapabilitiesSchema = z.object({
   profile: z.enum(["COLABORADOR", "FACILITADOR", "ADMIN", "SYSTEM"]),
   personId: z.uuid().nullable().optional(),

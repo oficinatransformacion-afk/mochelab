@@ -14,7 +14,7 @@ export class AccessGuard implements CanActivate {
   constructor(private readonly reflector: Reflector,private readonly accessService:AccessService,@Optional() private readonly auth?:LocalAuthService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const requiredProfile = this.reflector.getAllAndOverride<ProfileCode | undefined>(
+    const requiredProfile = this.reflector.getAllAndOverride<ProfileCode | ProfileCode[] | undefined>(
       REQUIRED_PROFILE_KEY,
       [context.getHandler(), context.getClass()],
     );
@@ -26,12 +26,12 @@ export class AccessGuard implements CanActivate {
     const bearer=request.header("authorization")?.replace(/^Bearer\s+/i,"");
     const claims=bearer?this.auth?.verifySession(bearer)??null:null;
     if(claims){request.headers["x-mochelab-demo-profile"]=claims.profile;request.headers["x-mochelab-demo-user-email"]=claims.email}
-    const rawProfile = (claims?.profile??request.header("x-mochelab-demo-profile"))?.toUpperCase();
-    if ((process.env.NODE_ENV === "production" || requiredProfile === "SYSTEM" || requiresSignedSession) && !claims) throw new UnauthorizedException("Debes iniciar sesión");
-    if (!rawProfile) {
-      throw new UnauthorizedException("Falta el perfil de desarrollo");
-    }
-    if (requiredProfile&&rawProfile !== requiredProfile&&!(requiredProfile==="ADMIN"&&rawProfile==="SYSTEM")) {
+    if (!claims) throw new UnauthorizedException("Debes iniciar sesión");
+    const rawProfile = claims.profile;
+    const permittedProfile = Array.isArray(requiredProfile)
+      ? requiredProfile.some(profile => profile === rawProfile)
+      : !requiredProfile || rawProfile === requiredProfile || (requiredProfile === "ADMIN" && rawProfile === "SYSTEM");
+    if (!permittedProfile) {
       throw new ForbiddenException("El perfil no tiene acceso a esta operación");
     }
     if(requiredPermission&&typeof requiredPermission==="object"){

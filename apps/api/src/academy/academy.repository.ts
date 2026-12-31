@@ -49,11 +49,11 @@ export class AcademyRepository {
 
   async saveCourse(id:string|null,input:Record<string,unknown>,administratorId:string){const current=id?await this.prisma.course.findUnique({where:{id},include:{status:true}}):null;if(id&&!current)throw new NotFoundException("No se encontró el curso");const data={sourceId:this.text(input,"sourceId"),name:this.text(input,"name"),moduleId:this.text(input,"moduleId"),statusId:this.text(input,"statusId")};const [module,status]=await Promise.all([this.prisma.catalogValue.findFirst({where:{id:data.moduleId,catalog:{code:"MODULO_CURSO"}}}),this.prisma.catalogValue.findFirst({where:{id:data.statusId,catalog:{code:"ESTADO_CURSO"}}})]);if(!module||!status)throw new BadRequestException("Módulo o estado del curso inválido");if(current&&current.status.code==="ACTIVO"&&status.code!=="ACTIVO"&&await this.prisma.roleCourse.count({where:{courseId:id!,active:true}}))throw new BadRequestException("Desvincula el curso de sus roles antes de desactivarlo");try{return await this.prisma.$transaction(async tx=>{const row=id?await tx.course.update({where:{id},data}):await tx.course.create({data});await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:id?"UPDATE":"CREATE",entity:"COURSE",recordId:row.id,oldValue:current?this.snapshot(current):undefined,newValue:this.snapshot(row),result:"OK",origin:"WEB"}});return row})}catch(error:unknown){if(typeof error==="object"&&error&&"code" in error&&error.code==="P2002")throw new BadRequestException("Ya existe un curso con ese código");throw error}}
 
-  async updateProgress(personRoleId: string, courseId: string, statusCode: string, score?: number | null, startDate?: string | null, endDate?: string | null,administratorId?:string) {
+  async updateProgress(personRoleId: string, courseId: string, statusCode: string, score?: number | null, startDate?: string | null, endDate?: string | null, administratorId?: string, teamIds: string[] | null = null) {
     if (score != null && (score < 0 || score > 20)) throw new BadRequestException("La nota debe estar entre 0 y 20");
     if (startDate && endDate && startDate > endDate) throw new BadRequestException("La fecha de fin no puede ser anterior a la fecha de inicio");
     const [assignment, course, status] = await Promise.all([
-      this.prisma.personRole.findUnique({ where: { id: personRoleId } }),
+      this.prisma.personRole.findUnique({ where: { id: personRoleId, deletedAt: null, teamId: teamIds === null ? undefined : { in: teamIds } } }),
       this.prisma.course.findUnique({ where: { id: courseId } }),
       this.prisma.catalogValue.findFirst({ where: { code: statusCode, catalog: { code: "ESTADO_PERSONA_CURSO" } } }),
     ]);
@@ -61,7 +61,11 @@ export class AcademyRepository {
     return this.prisma.$transaction(async tx=>{const current=await tx.personCourse.findUnique({where:{personRoleId_courseId:{personRoleId,courseId}}});const updated=await tx.personCourse.upsert({
       where: { personRoleId_courseId: { personRoleId, courseId } },
       create: { personRoleId, courseId, statusId: status.id, score, startDate: startDate ? new Date(startDate) : null, endDate: endDate ? new Date(endDate) : null },
-      update: { statusId: status.id, score, startDate: startDate ? new Date(startDate) : null, endDate: endDate ? new Date(endDate) : null },
+      update: {
+        statusId: status.id, score,
+        startDate: startDate === undefined ? undefined : startDate ? new Date(startDate) : null,
+        endDate: endDate === undefined ? undefined : endDate ? new Date(endDate) : null,
+      },
     });await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"UPDATE_PROGRESS",entity:"PERSON_COURSE",recordId:updated.id,oldValue:current?this.snapshot(current):undefined,newValue:this.snapshot(updated),result:"OK",origin:"WEB"}});return updated});
   }
 }
