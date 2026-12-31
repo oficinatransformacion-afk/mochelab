@@ -68,10 +68,10 @@ export class DirectoryReportService {
   constructor(private readonly prisma: PrismaService) {}
 
   async options(teamScope: string[] | null) {
-    const personScope = teamScope === null ? undefined : { assignments: { some: { teamId: { in: teamScope } } } };
+    const personScope = teamScope === null ? undefined : { assignments: { some: { deletedAt: null, teamId: { in: teamScope } } } };
     const [people, roles, teams, assignmentStatuses] = await Promise.all([
       this.prisma.person.findMany({ where: personScope, select: { company: { select: { name: true } }, management: { select: { id: true, name: true } }, division: { select: { id: true, name: true } }, status: { select: { name: true } }, occupationLevel: { select: { id: true, code: true, name: true } } } }),
-      this.prisma.role.findMany({ where: { assignments: { some: { teamId: teamScope === null ? undefined : { in: teamScope } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+      this.prisma.role.findMany({ where: { assignments: { some: { deletedAt: null, teamId: teamScope === null ? undefined : { in: teamScope } } } }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
       this.prisma.team.findMany({ where: { id: teamScope === null ? undefined : { in: teamScope } }, select: { id: true, sourceId: true, name: true }, orderBy: { sourceId: "asc" } }),
       this.prisma.catalogValue.findMany({ where: { active: true, catalog: { code: "ESTADO_ASIGNACION" } }, select: { id: true, code: true, name: true }, orderBy: { sortOrder: "asc" } }),
     ]);
@@ -106,9 +106,8 @@ export class DirectoryReportService {
           : { occupationLevelId: { in: selectedOccupationLevelIds } }
       : {};
     const allowedTeams = teamScope === null ? requestedTeams : requestedTeams.length ? requestedTeams.filter(id => teamScope.includes(id)) : teamScope;
-    const impossibleScope = teamScope !== null && requestedTeams.length > 0 && allowedTeams.length === 0;
     const assignmentWhere: any = {
-      teamId: impossibleScope ? "00000000-0000-0000-0000-000000000000" : allowedTeams.length ? { in: allowedTeams } : undefined,
+      teamId: teamScope !== null || allowedTeams.length ? { in: allowedTeams } : undefined,
       roleId: roleIds.length ? { in: roleIds } : undefined,
       statusId: assignmentStatusIds.length ? { in: assignmentStatusIds } : undefined,
       AND: cutoff ? [{ OR: [{ startDate: { lte: cutoff } }, { startDate: null, createdAt: { lte: cutoff } }] }] : undefined,
@@ -123,7 +122,7 @@ export class DirectoryReportService {
       divisionId: divisionIds.length ? { in: divisionIds } : undefined,
       ...occupationLevelWhere,
       AND: [
-        ...(teamScope === null ? [] : [{ assignments: { some: { teamId: { in: teamScope } } } }]),
+        ...(teamScope === null ? [] : [{ assignments: { some: { deletedAt: null, teamId: { in: teamScope } } } }]),
         ...(hasAssignmentFilters ? [{ assignments: { some: assignmentWhere } }] : []),
       ],
     };

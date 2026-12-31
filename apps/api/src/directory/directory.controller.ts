@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Param, Patch, Post, Query, StreamableFile } from "@nestjs/common";
-import { AdminOnly, RequirePermission } from "../access/access.decorators";
+import { AllowProfiles, SystemOnly, RequirePermission } from "../access/access.decorators";
 import { AccessService,profileCode,type ProfileCode } from "../access/access.service";
 import { DirectoryRepository } from "./directory.repository";
 import { DirectoryReportService, type DirectoryReportFilters } from "./directory-report.service";
@@ -12,31 +12,49 @@ export class DirectoryController {
   private scope(profile:string|undefined,email:string|undefined){return this.access.getTeamScope(profileCode(profile),email)}
   private ids(value?:string){return value?.split(",").map(item=>item.trim()).filter(Boolean)??[]}
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Get("people")
   @RequirePermission("PERSONAS","view")
-  async listPeople(@Query("search") search?: string,@Query("page") page?:string,@Query("pageSize") pageSize?:string,@Query("companies") companies?:string,@Query("companyIds") companyIds?:string,@Query("managements") managements?:string,@Query("divisions") divisions?:string,@Query("statuses") statuses?:string,@Query("statusIds") statusIds?:string,@Query("occupationLevels") occupationLevels?:string,@Query("occupationScope") occupationScope?:string,@Query("assignment") assignment?:string) {
-    if(!page)return this.repository.listPeople(search);
-    return this.repository.listPeoplePage({search,companies:this.ids(companies),companyIds:this.ids(companyIds),managements:this.ids(managements),divisions:this.ids(divisions),statuses:this.ids(statuses),statusIds:this.ids(statusIds),occupationLevels:this.ids(occupationLevels),occupationScope,assignment:this.ids(assignment),page:Number(page),pageSize:Number(pageSize)||20});
+  async listPeople(@Query("search") search?: string,@Query("page") page?:string,@Query("pageSize") pageSize?:string,@Query("companies") companies?:string,@Query("companyIds") companyIds?:string,@Query("managements") managements?:string,@Query("divisions") divisions?:string,@Query("statuses") statuses?:string,@Query("statusIds") statusIds?:string,@Query("occupationLevels") occupationLevels?:string,@Query("occupationScope") occupationScope?:string,@Query("assignment") assignment?:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string) {
+    const scope = await this.scope(profile, email);
+    if(!page)return this.repository.listPeople(search,scope);
+    return this.repository.listPeoplePage({search,companies:this.ids(companies),companyIds:this.ids(companyIds),managements:this.ids(managements),divisions:this.ids(divisions),statuses:this.ids(statuses),statusIds:this.ids(statusIds),occupationLevels:this.ids(occupationLevels),occupationScope,assignment:this.ids(assignment),page:Number(page),pageSize:Number(pageSize)||20},scope);
   }
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Get("people-filter-options") @RequirePermission("PERSONAS","view")
-  async peopleFilterOptions(){return this.repository.peopleFilterOptions()}
+  async peopleFilterOptions(@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.peopleFilterOptions(await this.scope(profile,email))}
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Get("people-reports/options") @RequirePermission("PERSONAS","view")
   async peopleReportOptions(@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){return this.reports.options(await this.scope(profile,email))}
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Post("people-reports/jobs") @RequirePermission("PERSONAS","view")
   async createPeopleReport(@Body() body:DirectoryReportFilters,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){const identity=profileCode(profile);const[scope,userId]=await Promise.all([this.access.getTeamScope(identity,email),this.access.getUserId(identity,email)]);return this.reportJobs.create({filters:body??{},teamScope:scope,userId,actor:email??""})}
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Get("people-reports/jobs/:id") @RequirePermission("PERSONAS","view")
-  async peopleReportStatus(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){return this.reportJobs.status(id,await this.access.getUserId(profileCode(profile),email))}
+  async peopleReportStatus(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){
+    const [userId, teams] = await Promise.all([this.access.getUserId(profileCode(profile),email), this.scope(profile,email)]);
+    return this.reportJobs.status(id, userId, teams);
+  }
 
+  @AllowProfiles("SYSTEM", "ADMIN", "FACILITADOR")
   @Get("people-reports/jobs/:id/download") @RequirePermission("PERSONAS","view")
-  async downloadPeopleReport(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){const result=await this.reportJobs.download(id,await this.access.getUserId(profileCode(profile),email));return new StreamableFile(result.stream,{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",disposition:`attachment; filename="${result.filename}"`})}
+  async downloadPeopleReport(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){
+    const [userId, teams] = await Promise.all([this.access.getUserId(profileCode(profile),email), this.scope(profile,email)]);
+    const result = await this.reportJobs.download(id, userId, teams);
+    return new StreamableFile(result.stream,{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",disposition:`attachment; filename="${result.filename}"`});
+  }
 
   @Get("people/:id/profile")
   @RequirePermission("PERSONAS","view")
-  async personProfile(@Param("id") id:string){return this.repository.getPersonProfile(id)}
+  async personProfile(@Param("id") id:string,@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string){
+    const identity=profileCode(profile),ownPersonId=await this.access.getPersonId(identity,email);
+    if(identity==="COLABORADOR"&&ownPersonId!==id)throw new ForbiddenException("El perfil Colaborador solo puede consultar su propio Perfil 360");
+    return this.repository.getPersonProfile(id,identity==="COLABORADOR"?null:await this.scope(profile,email));
+  }
 
   @Get("teams")
   @RequirePermission("EQUIPOS","view")
@@ -49,26 +67,26 @@ export class DirectoryController {
   @RequirePermission("ASIGNACIONES","view")
   async listAssignmentOptions(@Headers("x-mochelab-demo-profile") profile?:string,@Headers("x-mochelab-demo-user-email") email?:string) { return this.repository.listAssignmentOptions(await this.scope(profile,email)); }
 
-  @AdminOnly() @Get("directory-admin/options")
+  @SystemOnly() @Get("directory-admin/options")
   adminOptions(){return this.repository.adminOptions()}
 
-  @AdminOnly() @RequirePermission("PERSONAS","create") @Post("people")
-  async createPerson(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.savePerson(null,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("PERSONAS","create") @Post("people")
+  async createPerson(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.savePerson(null,body,await this.access.getUserId("SYSTEM",email))}
 
-  @AdminOnly() @RequirePermission("PERSONAS","edit") @Patch("people/:id")
-  async updatePerson(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.savePerson(id,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("PERSONAS","edit") @Patch("people/:id")
+  async updatePerson(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.savePerson(id,body,await this.access.getUserId("SYSTEM",email))}
 
-  @AdminOnly() @RequirePermission("EQUIPOS","create") @Post("teams")
-  async createTeam(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveTeam(null,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("EQUIPOS","create") @Post("teams")
+  async createTeam(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveTeam(null,body,await this.access.getUserId("SYSTEM",email))}
 
-  @AdminOnly() @RequirePermission("EQUIPOS","edit") @Patch("teams/:id")
-  async updateTeam(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveTeam(id,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("EQUIPOS","edit") @Patch("teams/:id")
+  async updateTeam(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveTeam(id,body,await this.access.getUserId("SYSTEM",email))}
 
-  @AdminOnly() @RequirePermission("CURSOS","create") @Post("roles")
-  async createRole(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveRole(null,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("CURSOS","create") @Post("roles")
+  async createRole(@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveRole(null,body,await this.access.getUserId("SYSTEM",email))}
 
-  @AdminOnly() @RequirePermission("CURSOS","edit") @Patch("roles/:id")
-  async updateRole(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveRole(id,body,await this.access.getUserId("ADMIN",email))}
+  @SystemOnly() @RequirePermission("CURSOS","edit") @Patch("roles/:id")
+  async updateRole(@Param("id") id:string,@Body() body:Record<string,unknown>,@Headers("x-mochelab-demo-user-email") email?:string){return this.repository.saveRole(id,body,await this.access.getUserId("SYSTEM",email))}
 
   @RequirePermission("ASIGNACIONES","create")
   @Post("person-role-assignments")

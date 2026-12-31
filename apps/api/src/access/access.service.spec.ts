@@ -5,16 +5,18 @@ import { AccessService } from "./access.service";
 describe("AccessService", () => {
   const service = new AccessService();
 
-  it("gives the administrator access to configuration modules", async () => {
+  it("allows process consultation and reserves user administration for SYSTEM", async () => {
     const result = await service.getCapabilities("ADMIN");
     const users = result.modules.find((module) => module.code === "USUARIOS");
 
     expect(users).toMatchObject({
-      canView: true,
-      canCreate: true,
-      canEdit: true,
+      canView: false,
+      canCreate: false,
+      canEdit: false,
       canDelete: false,
     });
+    expect(result.modules.find((module) => module.code === "PROCESOS")).toMatchObject({ canView: true, canEdit: false });
+    expect(result.modules.find((module) => module.code === "MADUREZ")).toMatchObject({ canView: true, canEdit: false });
   });
 
   it("limits a collaborator to their profile and maturity", async () => {
@@ -48,7 +50,8 @@ describe("AccessService", () => {
   it("allows a facilitator to operate functional modules without deletion",async()=>{
     const result=await service.getCapabilities("FACILITADOR");
     expect(result.modules.find(module=>module.code==="ASIGNACIONES")).toMatchObject({canView:true,canCreate:true,canEdit:true,canDelete:false});
-    expect(result.modules.find(module=>module.code==="METAS")).toMatchObject({canView:false,canCreate:false,canEdit:false,canDelete:false});
+    expect(result.modules.find(module=>module.code==="METAS")).toMatchObject({canView:true,canCreate:false,canEdit:false,canDelete:false});
+    expect(result.modules.find(module=>module.code==="CURSOS")).toMatchObject({canView:true,canEdit:true});
     expect(result.modules.find(module=>module.code==="USUARIOS")?.canView).toBe(false);
   });
 
@@ -57,8 +60,8 @@ describe("AccessService", () => {
       const result = await service.getCapabilities(profile);
       expect(result.modules.find((module) => module.code === "METAS")).toMatchObject({
         canView: true,
-        canCreate: true,
-        canEdit: true,
+        canCreate: profile==="SYSTEM",
+        canEdit: profile==="SYSTEM",
         canDelete: profile==="SYSTEM",
       });
     }

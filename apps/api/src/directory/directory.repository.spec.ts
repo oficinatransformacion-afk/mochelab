@@ -129,7 +129,7 @@ describe("DirectoryRepository assignment scope", () => {
     expect(prisma.person.count).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({managementId:{in:["management-1"]},divisionId:{in:["division-1"]}})}));
   });
 
-  it("offers every active person and role while keeping teams within facilitator scope", async () => {
+  it("offers only people and teams in the manager's assigned scope", async () => {
     const prisma = {
       person: { findMany: vi.fn().mockResolvedValue([]) },
       role: { findMany: vi.fn().mockResolvedValue([]) },
@@ -141,7 +141,9 @@ describe("DirectoryRepository assignment scope", () => {
 
     await repository.listAssignmentOptions(["team-1"]);
 
-    expect(prisma.person.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { status: { code: "ACTIVO" } } }));
+    expect(prisma.person.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { status: { code: "ACTIVO" }, assignments: { some: { deletedAt: null, teamId: { in: ["team-1"] } } } },
+    }));
     expect(prisma.role.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { status: { code: "ACTIVO" } } }));
     expect(prisma.team.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { status: { code: "ACTIVO" }, id: { in: ["team-1"] } },

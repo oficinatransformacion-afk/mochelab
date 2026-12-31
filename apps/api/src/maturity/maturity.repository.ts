@@ -103,16 +103,17 @@ export class MaturityRepository {
     if (!configured.size) return { configured, cases: [] };
     const assignments = await db.personRole.findMany({
       where: {
-        deletedAt: null, person: { status: { code: "ACTIVO" } },
+        deletedAt: null, status: { code: "ACTIVO" }, team: { status: { code: "ACTIVO" } },
+        role: { status: { code: "ACTIVO" } }, person: { status: { code: "ACTIVO" } },
         AND: [{ OR: [{ startDate: null }, { startDate: { lte: endDate } }] }, { OR: [{ endDate: null }, { endDate: { gte: startDate } }] }],
       },
       select: { id: true, personId: true, roleId: true, teamId: true, developmentPathMode: true, role: { select: { name: true } },
-        team: { select: { id: true, sourceId: true, name: true } }, person: { select: { names: true, user: { select: { id: true, status: { select: { code: true } } } } } } },
+        team: { select: { id: true, sourceId: true, name: true } }, person: { select: { names: true, user: { select: { id: true, status: { select: { code: true } }, profile: { select: { code: true } } } } } } },
       orderBy: [{ team: { sourceId: "asc" } }, { id: "asc" }],
     });
     return { configured, cases: planTeamReviews(assignments.map(row => ({
       ...row, standard: row.developmentPathMode === "STANDARD",
-      person: { names: row.person.names, userId: row.person.user?.status.code === "ACTIVO" ? row.person.user.id : null },
+      person: { names: row.person.names, userId: row.person.user?.status.code === "ACTIVO" && row.person.user.profile.code === "COLABORADOR" ? row.person.user.id : null },
     })), configured) };
   }
 
@@ -654,7 +655,7 @@ export class MaturityRepository {
           person: { select: { names: true, dni: true } },
           role: { select: { name: true } },
           selfAssessment: { select: { submittedAt: true } },
-          reviewers: { select: { submittedAt: true, score: true } },
+          reviewers: { select: { submittedAt: true, score: true, teams: true } },
         } },
       },
     });
@@ -680,7 +681,7 @@ export class MaturityRepository {
           personId: row.personId, person: row.personRole.person.names, personDni: row.personRole.person.dni,
           roleId: row.roleId, role: row.personRole.role.name, ...resultTeams(teams),
           selfSubmitted: Boolean(assessment?.submittedAt),
-          reviewersPending: teamCase?.reviewers.filter(review => !review.submittedAt || review.score === null).length
+          reviewersPending: teamCase?.reviewers.filter(review => (teamIds === null || (review.teams as unknown as ReviewerTeam[]).some(team => teamIds.includes(team.teamId))) && (!review.submittedAt || review.score === null)).length
             ?? Number(Boolean(assessment?.requiresLeaderReview && (!assessment.leaderReview?.submittedAt || assessment.leaderReview.score === null))),
         }];
       });
@@ -695,7 +696,7 @@ export class MaturityRepository {
         personId: item.personId, person: item.person.names, personDni: item.person.dni, roleId: item.roleId, role: item.role.name,
         ...resultTeams(teams),
         selfSubmitted: Boolean(item.selfAssessment?.submittedAt),
-        reviewersPending: item.reviewers.filter(review => !review.submittedAt || review.score === null).length,
+        reviewersPending: item.reviewers.filter(review => (teamIds === null || (review.teams as unknown as ReviewerTeam[]).some(team => teamIds.includes(team.teamId))) && (!review.submittedAt || review.score === null)).length,
       }];
     });
     return { roster, cases };
@@ -711,7 +712,7 @@ export class MaturityRepository {
           personRole: { select: { team: { select: { id: true, sourceId: true } } } },
           selfAssessment: { select: {
             submittedAt: true, requiresLeaderReview: true,
-            teamCase: { select: { teams: true, reviewers: { select: { submittedAt: true, score: true } } } },
+            teamCase: { select: { teams: true, reviewers: { select: { submittedAt: true, score: true, teams: true } } } },
             leaderReview: { select: { submittedAt: true, score: true } },
           } },
         },
@@ -753,7 +754,7 @@ export class MaturityRepository {
         : periodTeams ?? (assignmentTeams.length ? assignmentTeams : [result.personRole.team]);
       const scopedTeams = teamsInScope(linkedTeams, teamIds).filter(team => !filters.teamId || team.id === filters.teamId);
       if (!scopedTeams.length && (teamIds !== null || filters.teamId)) return [];
-      const pending = frozen?.reviewers.filter(review => !review.submittedAt || review.score === null).length
+      const pending = frozen?.reviewers.filter(review => (teamIds === null || (review.teams as unknown as ReviewerTeam[]).some(team => teamIds.includes(team.teamId))) && (!review.submittedAt || review.score === null)).length
         ?? Number(Boolean(assessment?.requiresLeaderReview && (!assessment.leaderReview?.submittedAt || assessment.leaderReview.score === null)));
       return [{
         id: result.id, personId: result.personId, person: result.person.names, personDni: result.person.dni, roleId: result.roleId, role: result.role.name,
@@ -801,6 +802,7 @@ export class MaturityRepository {
     return this.prisma.user.findMany({
       where: {
         status: { code: "ACTIVO" },
+        profile: { code: "COLABORADOR" },
         person: { status: { code: "ACTIVO" } },
         OR: term ? [
           { person: { names: { contains: term, mode: "insensitive" } } },
@@ -831,10 +833,10 @@ export class MaturityRepository {
       const previous = assessment.leaderReview;
       if (previous?.submittedAt) throw new ConflictException("El líder ya envió su evaluación");
       const leader = await tx.user.findFirst({
-        where: { id: leaderId, status: { code: "ACTIVO" }, person: { id: { not: assessment.personId }, status: { code: "ACTIVO" } } },
+        where: { id: leaderId, profile: { code: "COLABORADOR" }, status: { code: "ACTIVO" }, person: { id: { not: assessment.personId }, status: { code: "ACTIVO" } } },
         select: { id: true },
       });
-      if (!leader) throw new BadRequestException("Selecciona una cuenta activa vinculada a otra persona");
+      if (!leader) throw new BadRequestException("Selecciona una cuenta activa de Participante vinculada a otra persona");
       if (previous?.leaderId === leaderId) return { assessmentId: assessment.id };
       const row = await tx.maturityLeaderReview.upsert({
         where: { assessmentId: assessment.id },

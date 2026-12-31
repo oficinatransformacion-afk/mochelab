@@ -47,7 +47,7 @@ export class DirectoryRepository {
     const people = await this.prisma.person.findMany({
       where: {
         id:personId,
-        assignments:teamIds===null?undefined:{some:{teamId:{in:teamIds}}},
+        assignments:teamIds===null?undefined:{some:{deletedAt:null,teamId:{in:teamIds}}},
         OR:term ? [
           { dni: { contains: term, mode: "insensitive" } },
           { names: { contains: term, mode: "insensitive" } },
@@ -59,7 +59,7 @@ export class DirectoryRepository {
         company: true,
         organizationalUnit: true,
         status: true,
-        assignments: { where:teamIds===null?undefined:{teamId:{in:teamIds}},include: { role: true, status:true,onboardingStatus:true,team: { include: { program: true } } } },
+        assignments: { where:{deletedAt:null,teamId:teamIds===null?undefined:{in:teamIds}},include: { role: true, status:true,onboardingStatus:true,team: { include: { program: true } } } },
       },
       orderBy: [{ names: "asc" }, { dni: "asc" }],
       take: 1000,
@@ -82,27 +82,27 @@ export class DirectoryRepository {
       status:!filters.statusIds?.length&&filters.statuses?.length?{name:{in:filters.statuses}}:undefined,
       occupationLevelId:filters.occupationLevels?.length?{in:filters.occupationLevels}:undefined,
       occupationLevel:filters.occupationScope==="NON_OPERATOR"?{code:{not:"OPERARIO"}}:filters.occupationScope==="OPERATOR"?{code:"OPERARIO"}:undefined,
-      AND:[...(teamIds===null?[]:[{assignments:{some:{teamId:{in:teamIds}}}}]),...assignmentConditions],
+      AND:[...(teamIds===null?[]:[{assignments:{some:{deletedAt:null,teamId:{in:teamIds}}}}]),...assignmentConditions],
       OR:term?[{dni:{contains:term,mode:"insensitive"}},{names:{contains:term,mode:"insensitive"}},{email:{contains:term,mode:"insensitive"}},{position:{contains:term,mode:"insensitive"}},{company:{name:{contains:term,mode:"insensitive"}}}]:undefined,
     };
-    const include={company:true,organizationalUnit:true,occupationLevel:true,status:true,assignments:{where:teamIds===null?undefined:{teamId:{in:teamIds}},include:{role:true,status:true,onboardingStatus:true,team:{include:{program:true}}}}} as const;
+    const include={company:true,organizationalUnit:true,occupationLevel:true,status:true,assignments:{where:{deletedAt:null,teamId:teamIds===null?undefined:{in:teamIds}},include:{role:true,status:true,onboardingStatus:true,team:{include:{program:true}}}}} as const;
     const[total,people]=await Promise.all([this.prisma.person.count({where}),this.prisma.person.findMany({where,include,orderBy:[{names:"asc"},{dni:"asc"}],skip:(page-1)*pageSize,take:pageSize})]);
     return{items:this.mapPeople(people),total,page,pageSize,pages:Math.max(1,Math.ceil(total/pageSize))};
   }
 
   async peopleFilterOptions(teamIds:string[]|null=null){
-    const rows=await this.prisma.person.findMany({where:{assignments:teamIds===null?undefined:{some:{teamId:{in:teamIds}}}},select:{company:{select:{name:true}},management:{select:{id:true,name:true}},division:{select:{id:true,name:true}},status:{select:{name:true}}}});
+    const rows=await this.prisma.person.findMany({where:{assignments:teamIds===null?undefined:{some:{deletedAt:null,teamId:{in:teamIds}}}},select:{company:{select:{name:true}},management:{select:{id:true,name:true}},division:{select:{id:true,name:true}},status:{select:{name:true}}}});
     const unique=(values:(string|null|undefined)[])=>[...new Set(values.filter((value):value is string=>Boolean(value)))].sort((a,b)=>a.localeCompare(b,"es"));
     const uniqueValues=(values:({id:string;name:string}|null)[])=>[...new Map(values.filter((value):value is {id:string;name:string}=>Boolean(value)).map(value=>[value.id,{id:value.id,label:value.name}])).values()].sort((a,b)=>a.label.localeCompare(b.label,"es"));
     return{companies:unique(rows.map(row=>row.company.name)),managements:uniqueValues(rows.map(row=>row.management)),divisions:uniqueValues(rows.map(row=>row.division)),statuses:unique(rows.map(row=>row.status.name))};
   }
 
-  async getPersonProfile(id:string){
+  async getPersonProfile(id:string,teamIds:string[]|null=null){
     const person=await this.prisma.person.findFirst({
-      where:{id},
-      include:{company:true,organizationalUnit:true,management:true,division:true,businessPartner:true,businessPartnerValue:true,occupationLevel:true,status:true,maturityResults:{include:{period:true,level:true,role:true,selfAssessment:{select:{submissionMode:true}},modelVersion:{select:{version:true,assessmentModel:{select:{name:true}}}}},orderBy:{evaluatedAt:"desc"}},assignments:{include:{role:true,team:{include:{program:true}},status:true,onboardingStatus:true,courses:{include:{course:{include:{module:true}},status:true},orderBy:{course:{name:"asc"}}}},orderBy:{startDate:"desc"}}},
+      where:{id,assignments:teamIds===null?undefined:{some:{deletedAt:null,teamId:{in:teamIds}}}},
+      include:{company:true,organizationalUnit:true,management:true,division:true,businessPartner:true,businessPartnerValue:true,occupationLevel:true,status:true,maturityResults:{where:teamIds===null?undefined:{role:{assignments:{some:{personId:id,teamId:{in:teamIds}}}}},include:{period:true,level:true,role:true,selfAssessment:{select:{submissionMode:true}},modelVersion:{select:{version:true,assessmentModel:{select:{name:true}}}}},orderBy:{evaluatedAt:"desc"}},assignments:{where:teamIds===null?undefined:{deletedAt:null,teamId:{in:teamIds}},include:{role:true,team:{include:{program:true}},status:true,onboardingStatus:true,courses:{include:{course:{include:{module:true}},status:true},orderBy:{course:{name:"asc"}}}},orderBy:{startDate:"desc"}}},
     });
-    if(!person)throw new NotFoundException("No se encontró la persona");
+    if(!person)throw new NotFoundException("No se encontró la persona o no pertenece a tus equipos");
     const values=await this.prisma.catalogValue.findMany({where:{id:{in:[person.managementId,person.divisionId].filter((x):x is string=>Boolean(x))}},select:{id:true,name:true}}),value=(id:string|null)=>values.find(x=>x.id===id)??null;
     return{...person,management:value(person.managementId),division:value(person.divisionId),createdAt:person.createdAt.toISOString(),updatedAt:person.updatedAt.toISOString(),maturityResults:person.maturityResults.map(m=>({...m,selfAssessment:m.selfAssessment??{submissionMode:"SELF" as const},score:m.score.toString(),selfAssessmentScore:m.selfAssessmentScore?.toString()??null,calibratedScore:m.calibratedScore?.toString()??null,evaluatedAt:m.evaluatedAt.toISOString().slice(0,10)})),assignments:person.assignments.map(a=>({...a,startDate:a.startDate?.toISOString().slice(0,10)??null,endDate:a.endDate?.toISOString().slice(0,10)??null,courses:a.courses.map(c=>({...c,score:c.score?.toString()??null,startDate:c.startDate?.toISOString().slice(0,10)??null,endDate:c.endDate?.toISOString().slice(0,10)??null}))}))};
   }
@@ -193,7 +193,7 @@ export class DirectoryRepository {
 
   async listAssignmentOptions(teamIds:string[]|null=null) {
     const [people, roles, teams,values,models] = await Promise.all([
-      this.prisma.person.findMany({where:{status:{code:"ACTIVO"}}, include: { company: true }, orderBy: { names: "asc" } }),
+      this.prisma.person.findMany({where:{status:{code:"ACTIVO"},assignments:teamIds===null?undefined:{some:{deletedAt:null,teamId:{in:teamIds}}}}, include: { company: true }, orderBy: { names: "asc" } }),
       this.prisma.role.findMany({where:{status:{code:"ACTIVO"}}, orderBy: { name: "asc" } }),
       this.prisma.team.findMany({where:{status:{code:"ACTIVO"},id:teamIds===null?undefined:{in:teamIds}}, include: { program: true }, orderBy: { sourceId: "asc" } }),
       this.prisma.catalogValue.findMany({where:{active:true,catalog:{code:{in:["ESTADO_ASIGNACION","ESTADO_ONBOARDING","MOTIVO_SIN_RUTA_DESARROLLO"]}}},include:{catalog:true},orderBy:{sortOrder:"asc"}}),
@@ -249,12 +249,13 @@ export class DirectoryRepository {
   }
 
   async assignPerson(personId: string, roleId: string, teamId: string,administratorId:string,teamIds:string[]|null=null,development:{withoutDevelopmentPath:boolean;reasonCode?:string;detail?:string;modelIds?:string[]}={withoutDevelopmentPath:false}) {
+    if (teamIds !== null && !teamIds.includes(teamId)) throw new ForbiddenException("El equipo no pertenece a tu alcance autorizado");
     const reasonCode=development.reasonCode?.trim()??"",detail=development.detail?.trim()??"";
     if(development.withoutDevelopmentPath&&!reasonCode)throw new BadRequestException("Selecciona un motivo de Sin ruta de desarrollo");
     if(development.withoutDevelopmentPath&&reasonCode==="OTRO"&&detail.length<10)throw new BadRequestException("El detalle para el motivo Otro debe tener al menos 10 caracteres");
     const selectedModelIds=[...new Set(development.modelIds??[])];
     const [person, role, team, status, onboarding, models,exclusionReason] = await Promise.all([
-      this.prisma.person.findUnique({ where: { id: personId },include:{status:true} }),
+      this.prisma.person.findUnique({ where: { id: personId, assignments: teamIds === null ? undefined : { some: { deletedAt: null, teamId: { in: teamIds } } } },include:{status:true} }),
       this.prisma.role.findUnique({ where: { id: roleId },include:{status:true} }),
       this.prisma.team.findUnique({ where: { id: teamId },include:{status:true} }),
       this.prisma.catalogValue.findFirst({ where: { code: "ACTIVO", catalog: { code: "ESTADO_ASIGNACION" } } }),
@@ -269,9 +270,6 @@ export class DirectoryRepository {
     if(development.withoutDevelopmentPath&&!exclusionReason)throw new BadRequestException("El motivo de Sin ruta de desarrollo no es válido o está inactivo");
     if(models.length!==selectedModelIds.length)throw new BadRequestException("Uno o más modelos no están publicados o no corresponden al rol seleccionado");
     if(development.withoutDevelopmentPath&&selectedModelIds.length)throw new BadRequestException("Una asignación sin ruta de desarrollo no puede tener modelos de madurez");
-    if(teamIds!==null){
-      if(!teamIds.includes(teamId))throw new ForbiddenException("El equipo no pertenece a tu alcance autorizado");
-    }
     if(!development.withoutDevelopmentPath&&selectedModelIds.length===0)throw new BadRequestException("Selecciona al menos un modelo de madurez aplicable");
     const existing = await this.prisma.personRole.findUnique({
       where: { personId_roleId_teamId: { personId, roleId, teamId } },
@@ -290,7 +288,7 @@ export class DirectoryRepository {
       const requiredCourses = development.withoutDevelopmentPath?[]:await tx.roleCourse.findMany({ where: { roleId, active: true } });
       const pending = await tx.catalogValue.findFirst({ where: { code: "PENDIENTE", catalog: { code: "ESTADO_PERSONA_CURSO" } } });
       const completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
-      const previous=requiredCourses.length?await tx.personCourse.findMany({where:{courseId:{in:requiredCourses.map(item=>item.courseId)},personRole:{personId},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,statusId:true,score:true,startDate:true,endDate:true}}):[];
+      const previous=requiredCourses.length?await tx.personCourse.findMany({where:{courseId:{in:requiredCourses.map(item=>item.courseId)},personRole:{personId,deletedAt:null},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,statusId:true,score:true,startDate:true,endDate:true}}):[];
       const recognized=new Map<string,(typeof previous)[number]>();for(const item of previous)if(!recognized.has(item.courseId))recognized.set(item.courseId,item);
       if (pending && requiredCourses.length) await tx.personCourse.createMany({ data: requiredCourses.map((item) => {const prior=recognized.get(item.courseId);return prior?{personRoleId:assignment.id,courseId:item.courseId,statusId:prior.statusId,score:prior.score,startDate:prior.startDate,endDate:prior.endDate,recognizedFromId:prior.id}:{personRoleId:assignment.id,courseId:item.courseId,statusId:pending.id}}), skipDuplicates: true });
       const reusedCourses=recognized.size,generatedCourses=requiredCourses.length-reusedCourses;
@@ -331,7 +329,7 @@ export class DirectoryRepository {
       const requiredCourses=await tx.roleCourse.findMany({where:{roleId:current.roleId,active:true},select:{courseId:true}});
       const courseIds=requiredCourses.map(item=>item.courseId),completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
       const [previous,currentCourses]=await Promise.all([
-        courseIds.length?tx.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,statusId:true,score:true,startDate:true,endDate:true}}):Promise.resolve([]),
+        courseIds.length?tx.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id},deletedAt:null},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,statusId:true,score:true,startDate:true,endDate:true}}):Promise.resolve([]),
         courseIds.length?tx.personCourse.findMany({where:{personRoleId:id,courseId:{in:courseIds}},select:{id:true,courseId:true,status:{select:{code:true}}}}):Promise.resolve([]),
       ]);
       const recognized=new Map<string,(typeof previous)[number]>();for(const item of previous)if(!recognized.has(item.courseId))recognized.set(item.courseId,item);
@@ -363,11 +361,11 @@ export class DirectoryRepository {
     if(current.status.code!=="ACTIVO")throw new BadRequestException("Solo se puede activar la ruta de una asignación activa");
     const requiredCourses=await this.prisma.roleCourse.findMany({where:{roleId:current.roleId,active:true},select:{course:{select:{id:true,name:true,module:{select:{name:true}}}}},orderBy:{course:{name:"asc"}}});
     const courseIds=requiredCourses.map(item=>item.course.id),completedCodes=["TERMINADO","APROBADO","COMPLETADO"];
-    const [previous,currentCourses]=await Promise.all([courseIds.length?this.prisma.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,personRole:{select:{role:{select:{name:true}}}}}}):Promise.resolve([]),courseIds.length?this.prisma.personCourse.findMany({where:{personRoleId:id,courseId:{in:courseIds}},select:{courseId:true,status:{select:{code:true}}}}):Promise.resolve([])]);
+    const [previous,currentCourses]=await Promise.all([courseIds.length?this.prisma.personCourse.findMany({where:{courseId:{in:courseIds},personRole:{personId:current.personId,id:{not:id}},status:{code:{in:completedCodes}}},orderBy:{updatedAt:"desc"},select:{id:true,courseId:true,personRole:{select:{teamId:true,role:{select:{name:true}}}}}}):Promise.resolve([]),courseIds.length?this.prisma.personCourse.findMany({where:{personRoleId:id,courseId:{in:courseIds}},select:{courseId:true,status:{select:{code:true}}}}):Promise.resolve([])]);
     const recognized=new Map<string,(typeof previous)[number]>();for(const item of previous)if(!recognized.has(item.courseId))recognized.set(item.courseId,item);
     const existingByCourse=new Map(currentCourses.map(item=>[item.courseId,item])),missingCourseIds=courseIds.filter(courseId=>!existingByCourse.has(courseId));
     if(current.developmentPathMode==="STANDARD"&&!missingCourseIds.length)throw new ConflictException("La asignación ya tiene una ruta de desarrollo activa y completa");
-    const courses=requiredCourses.map(item=>{const existing=existingByCourse.get(item.course.id),prior=recognized.get(item.course.id),shouldRecognize=(!existing||!completedCodes.includes(existing.status.code))&&Boolean(prior);return{id:item.course.id,name:item.course.name,module:item.course.module.name,alreadyAssigned:Boolean(existing),recognized:shouldRecognize,recognizedFromRole:shouldRecognize?prior?.personRole.role.name??null:null}});
+    const courses=requiredCourses.map(item=>{const existing=existingByCourse.get(item.course.id),prior=recognized.get(item.course.id),shouldRecognize=(!existing||!completedCodes.includes(existing.status.code))&&Boolean(prior);return{id:item.course.id,name:item.course.name,module:item.course.module.name,alreadyAssigned:Boolean(existing),recognized:shouldRecognize,recognizedFromRole:shouldRecognize&&prior&&(teamIds===null||teamIds.includes(prior.personRole.teamId))?prior.personRole.role.name:null}});
     return{assignmentId:id,personName:current.person.names,roleName:current.role.name,teamName:current.team.name,totalCourses:courses.length,existingCourses:currentCourses.length,missingCourses:missingCourseIds.length,reusedCourses:courses.filter(item=>item.recognized).length,generatedCourses:missingCourseIds.filter(courseId=>!recognized.has(courseId)).length,courses};
   }
 }

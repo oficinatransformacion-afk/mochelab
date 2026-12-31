@@ -1,8 +1,8 @@
 import { Controller,Get,Query } from "@nestjs/common";
-import { AdminOnly,RequirePermission } from "../access/access.decorators";
+import { SystemOnly,RequirePermission } from "../access/access.decorators";
 import { AuditRepository } from "./audit.repository";
 
-@AdminOnly() @RequirePermission("AUDITORIA","view") @Controller("audit/admin")
+@SystemOnly() @RequirePermission("AUDITORIA","view") @Controller("audit/admin")
 export class AuditController{
   constructor(private readonly repository:AuditRepository){}
   private values(value?:string){return value?.split(",").map(item=>item.trim()).filter(Boolean)??[]}

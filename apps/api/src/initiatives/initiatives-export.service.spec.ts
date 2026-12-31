@@ -24,6 +24,14 @@ describe("InitiativesExportService",()=>{
  it("exige al menos un año antes de consultar la base",async()=>{const prisma=mockPrisma(),service=new InitiativesExportService(prisma as never);await expect(service.preview({years:[]},null)).rejects.toThrow("Debes seleccionar al menos un año");expect(prisma.initiative.count).not.toHaveBeenCalled()});
 
  it("intersecta los equipos solicitados con el alcance permitido",async()=>{const prisma=mockPrisma(),service=new InitiativesExportService(prisma as never);await service.preview({years:[2026],teamIds:["team-1","team-2"]},["team-1"]);expect(prisma.initiative.count).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({year:{in:[2026]},teamId:{in:["team-1"]}})}))});
+ it("mantiene vacío el alcance de exportación cuando el gestor no tiene equipos asignados", async () => {
+  const prisma = mockPrisma();
+  const service = new InitiativesExportService(prisma as never);
+  await service.preview({ years: [2026] }, []);
+  expect(prisma.initiative.count).toHaveBeenCalledWith(expect.objectContaining({
+   where: expect.objectContaining({ teamId: { in: [] } }),
+  }));
+ });
 
  it("aplica la búsqueda visible de la pantalla base",async()=>{const prisma=mockPrisma(),service=new InitiativesExportService(prisma as never);await service.preview({years:[2026],search:"poda"},null);expect(prisma.initiative.count).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({OR:[{name:{contains:"poda",mode:"insensitive"}},{release:{contains:"poda",mode:"insensitive"}}]})}))});
 

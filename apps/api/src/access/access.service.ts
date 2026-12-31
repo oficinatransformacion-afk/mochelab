@@ -4,7 +4,7 @@ import {
   type ModuleCapability,
   type UserCapabilities,
 } from "@mochelab/shared";
-import { MODULES, USER_WRITABLE_MODULES } from "./access.data";
+import { MODULES, OPERATIONAL_WRITE_MODULES } from "./access.data";
 import { PrismaService } from "../database/prisma.service";
 
 export type ProfileCode = "COLABORADOR" | "FACILITADOR" | "ADMIN" | "SYSTEM";
@@ -16,10 +16,13 @@ export class AccessService {
 
   private defaults(profile:ProfileCode):UserCapabilities {
     const modules: ModuleCapability[] = MODULES.map((module) => {
-      const isAdministrator = profile === "ADMIN" || profile === "SYSTEM";
-      const facilitator=profile==="FACILITADOR";
-      const canView = isAdministrator || facilitator&&!['METAS','CATALOGOS','USUARIOS','MIGRACIONES','AUDITORIA'].includes(module.code) || profile==="COLABORADOR"&&["PERSONAS","MADUREZ"].includes(module.code);
-      const canWrite = isAdministrator || facilitator&&module.code!=="METAS"&&USER_WRITABLE_MODULES.has(module.code) || profile==="COLABORADOR"&&module.code==="MADUREZ";
+      const system = profile === "SYSTEM";
+      const participant = profile === "COLABORADOR";
+      const canView = system || (participant
+        ? ["PERSONAS", "MADUREZ"].includes(module.code)
+        : !["CATALOGOS", "USUARIOS", "MIGRACIONES", "AUDITORIA"].includes(module.code)
+          && (module.code !== "PROCESOS" || profile === "ADMIN"));
+      const canWrite = system || (participant ? module.code === "MADUREZ" : OPERATIONAL_WRITE_MODULES.has(module.code));
 
       return {
         ...module,
@@ -34,17 +37,27 @@ export class AccessService {
   }
 
   async getCapabilities(profile: ProfileCode): Promise<UserCapabilities> {
-    if(!this.prisma)return this.defaults(profile);
+    const limits = this.defaults(profile);
+    if(!this.prisma)return limits;
     const stored=await this.prisma.profileModule.findMany({
       where:{profile:{code:profile,catalog:{code:"PERFIL_USUARIO"}},module:{active:true}},
       include:{module:true},
       orderBy:{module:{sortOrder:"asc"}},
     });
-    if(!stored.length)return this.defaults(profile);
-    return UserCapabilitiesSchema.parse({profile,modules:stored.map(row=>({
-      code:row.module.code,name:row.module.name,route:row.module.route??"/",icon:row.module.icon??"circle",sortOrder:row.module.sortOrder,
-      canView:row.canView,canCreate:row.canCreate,canEdit:row.canEdit,canDelete:row.canDelete,
-    }))});
+    if(!stored.length)return limits;
+    const storedByCode = new Map(stored.map(row => [row.module.code, row]));
+    return UserCapabilitiesSchema.parse({ profile, modules: limits.modules.flatMap(limit => {
+      const row = storedByCode.get(limit.code);
+      if (!row) return [];
+      const canView = limit.canView && row.canView;
+      return [{
+        ...limit, name: row.module.name, route: row.module.route ?? "/", icon: row.module.icon ?? "circle",
+        sortOrder: row.module.sortOrder, canView,
+        canCreate: canView && limit.canCreate && row.canCreate,
+        canEdit: canView && limit.canEdit && row.canEdit,
+        canDelete: canView && limit.canDelete && row.canDelete,
+      }];
+    }) });
   }
   async getTeamScope(profile:ProfileCode,email?:string):Promise<string[]|null>{
     if(profile==="ADMIN"||profile==="SYSTEM"||!this.prisma)return null;
@@ -57,7 +70,7 @@ export class AccessService {
     }});
     if(!user||user.status.code!=="ACTIVO"||user.profile.code!==profile)throw new ForbiddenException("La cuenta no está activa o no corresponde al perfil indicado");
     if(profile==="FACILITADOR")return [...new Set(user.teams.map(item=>item.teamId))];
-    if(!user.person?.dni?.trim())throw new ForbiddenException("La cuenta de Colaborador debe estar vinculada a una persona con DNI");
+    if(!user.person?.dni?.trim())throw new ForbiddenException("La cuenta de Participante debe estar vinculada a una persona con DNI");
     return [...new Set(user.person.assignments.map(item=>item.teamId))];
   }
   async getPersonId(profile:ProfileCode,email?:string):Promise<string|null>{
@@ -84,15 +97,32 @@ export class AccessService {
   async permissionMatrix(){
     if(!this.prisma)throw new BadRequestException("Base de datos no disponible");
     const profiles=await this.prisma.catalogValue.findMany({where:{active:true,catalog:{code:"PERFIL_USUARIO"},code:{in:["COLABORADOR","FACILITADOR","ADMIN","SYSTEM"]}},orderBy:{sortOrder:"asc"},include:{profileModuleAccesses:{include:{module:true}}}});
-    return profiles.map(profile=>({id:profile.id,code:profile.code,name:profile.name,modules:profile.profileModuleAccesses.sort((a,b)=>a.module.sortOrder-b.module.sortOrder).map(row=>({moduleId:row.moduleId,code:row.module.code,name:row.module.name,canView:row.canView,canCreate:row.canCreate,canEdit:row.canEdit,canDelete:row.canDelete}))}));
+    return profiles.map(profile => {
+      const limits = new Map(this.defaults(profileCode(profile.code)).modules.map(item => [item.code, item]));
+      return { id: profile.id, code: profile.code, name: profile.name,
+        modules: profile.profileModuleAccesses.sort((a,b)=>a.module.sortOrder-b.module.sortOrder).map(row => {
+          const limit = limits.get(row.module.code as ModuleCapability["code"]);
+          const allowed = { canView: Boolean(limit?.canView), canCreate: Boolean(limit?.canCreate),
+            canEdit: Boolean(limit?.canEdit), canDelete: Boolean(limit?.canDelete) };
+          const canView = allowed.canView && row.canView;
+          return { moduleId: row.moduleId, code: row.module.code, name: row.module.name, allowed, canView,
+            canCreate: canView && allowed.canCreate && row.canCreate,
+            canEdit: canView && allowed.canEdit && row.canEdit,
+            canDelete: canView && allowed.canDelete && row.canDelete };
+        }) };
+    });
   }
   async updatePermission(profileId:string,moduleId:string,input:{canView:boolean;canCreate:boolean;canEdit:boolean;canDelete:boolean},administratorId:string){
     if(!this.prisma)throw new BadRequestException("Base de datos no disponible");
     const current=await this.prisma.profileModule.findUnique({where:{profileId_moduleId:{profileId,moduleId}},include:{profile:true,module:true}});
     if(!current)throw new NotFoundException("No se encontró la asignación de permisos");
     const actor=await this.prisma.user.findUnique({where:{id:administratorId},include:{profile:true}});if(!actor)throw new ForbiddenException("No se encontró la cuenta administradora");
-    if(current.profile.code==="SYSTEM"&&actor.profile.code!=="SYSTEM")throw new ForbiddenException("Solo SYSTEM puede modificar los permisos del perfil SYSTEM");
-    const normalized={canView:Boolean(input.canView),canCreate:Boolean(input.canCreate)&&Boolean(input.canView),canEdit:Boolean(input.canEdit)&&Boolean(input.canView),canDelete:current.profile.code==="SYSTEM"&&actor.profile.code==="SYSTEM"&&Boolean(input.canDelete)&&Boolean(input.canView)};
+    if(actor.profile.code!=="SYSTEM")throw new ForbiddenException("Solo SYSTEM puede modificar los permisos");
+    const allowed = this.defaults(profileCode(current.profile.code)).modules.find(module => module.code === current.module.code);
+    if (!allowed || (["canView","canCreate","canEdit","canDelete"] as const).some(key => input[key] && !allowed[key])) {
+      throw new ForbiddenException("El perfil no admite este permiso");
+    }
+    const normalized={canView:input.canView,canCreate:input.canView&&input.canCreate,canEdit:input.canView&&input.canEdit,canDelete:input.canView&&input.canDelete};
     return this.prisma.$transaction(async tx=>{const updated=await tx.profileModule.update({where:{profileId_moduleId:{profileId,moduleId}},data:normalized});await tx.audit.create({data:{occurredAt:new Date(),userId:administratorId,action:"UPDATE_PERMISSION",entity:"PROFILE_MODULE",recordId:profileId+":"+moduleId,oldValue:{canView:current.canView,canCreate:current.canCreate,canEdit:current.canEdit,canDelete:current.canDelete},newValue:normalized,result:"OK",origin:"WEB"}});return updated});
   }
 }

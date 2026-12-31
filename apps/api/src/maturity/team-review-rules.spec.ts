@@ -49,7 +49,7 @@ describe("matriz de evaluación por equipo", () => {
     expect(item.reviewers).toEqual([]);
     expect(item.issues.map(issue => issue.reason)).toEqual([
       "Hay más de una asignación para Dueño de programa o Líder EAD",
-      "Programa B (Dueño de programa o Líder EAD) no tiene una cuenta activa vinculada",
+      "Programa B (Dueño de programa o Líder EAD) no tiene una cuenta activa de Participante vinculada",
     ]);
     const [missing] = planTeamReviews(roster.filter(row => row.personId !== "Programa" && row.personId !== "EAD"), new Set(["SPONSOR"]));
     expect(missing.issues).toHaveLength(2);
