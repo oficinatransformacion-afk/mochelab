@@ -158,6 +158,7 @@ model Company {
   macroprocesses Macroprocess[]
   orgUnits       OrganizationalUnit[]
   businesses     Business[]
+  teams          Team[]
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -300,12 +301,14 @@ model Team {
   id            String              @id @default(uuid()) @db.Uuid
   sourceId      String              @unique @map("source_id") @db.VarChar(40)
   name          String              @db.VarChar(200)
+  companyId     String?             @map("company_id") @db.Uuid
   focusAreaId   String?             @map("focus_area_id") @db.Uuid
   unitId        String?             @map("unit_id") @db.Uuid
   programId     String?             @map("program_id") @db.Uuid
   statusId      String              @map("status_id") @db.Uuid
   strategicType TeamStrategicType   @default(PROGRAMA) @map("strategic_type")
   unit          OrganizationalUnit? @relation(fields: [unitId], references: [id])
+  company       Company?            @relation(fields: [companyId], references: [id], onDelete: Restrict)
   program       Program?            @relation(fields: [programId], references: [id])
   focusArea     CatalogValue?       @relation("TeamFocusArea", fields: [focusAreaId], references: [id])
   status        CatalogValue        @relation("TeamStatus", fields: [statusId], references: [id])
@@ -319,6 +322,7 @@ model Team {
   createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
+  @@index([companyId])
   @@map("team")
 }
 

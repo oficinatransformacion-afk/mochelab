@@ -88,18 +88,39 @@ export class AnnualObjectivesRepository {
   }
 
   async options(teamIds: string[] | null = null, db: Prisma.TransactionClient = this.prisma) {
-    const [values, teams, corporateObjectives] = await Promise.all([
+    const [values, teams, corporateObjectives, companies] = await Promise.all([
       db.catalogValue.findMany({ where: { active: true, catalog: { code: { in: ["NIVEL_OBJETIVO", "AREA_ENFOQUE", "CICLO", "DIRECCION_INDICADOR", "TIPO_OBJETIVO", "UNIDAD_KR", "ESTADO_RESULTADO_CLAVE", "ESTADO_REGISTRO_OBJETIVO"] } } }, orderBy: [{ catalog: { code: "asc" } }, { sortOrder: "asc" }, { name: "asc" }], select: { id: true, code: true, name: true, catalog: { select: { code: true } } } }),
-      db.team.findMany({ where: { status: { code: "ACTIVO" }, id: teamIds === null ? undefined : { in: teamIds } }, orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, name: true, strategicType: true, unit: { select: { name: true } } } }),
+      db.team.findMany({ where: { status: { code: "ACTIVO" }, id: teamIds === null ? undefined : { in: teamIds } }, orderBy: { sourceId: "asc" }, select: { id: true, sourceId: true, name: true, strategicType: true, company: { select: { id: true, code: true, name: true } }, unit: { select: { name: true } } } }),
       db.objective.findMany({ where: { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, level: { code: "CORPORATIVO" }, recordStatus: { code: "ACTIVO" } }, orderBy: [{ year: "desc" }, { sourceId: "desc" }], select: { id: true, sourceId: true, year: true, objective: true, focusAreaId: true } }),
+      db.company.findMany({ where: { active: true, teams: { some: { status: { code: "ACTIVO" }, id: teamIds === null ? undefined : { in: teamIds } } } }, orderBy: { name: "asc" }, select: { id: true, code: true, name: true } }),
     ]);
     const catalogs = Object.fromEntries(["NIVEL_OBJETIVO", "AREA_ENFOQUE", "CICLO", "DIRECCION_INDICADOR", "TIPO_OBJETIVO", "UNIDAD_KR", "ESTADO_RESULTADO_CLAVE", "ESTADO_REGISTRO_OBJETIVO"].map(code => [code, values.filter(value => value.catalog.code === code).map(({ catalog: _, ...value }) => value)]));
-    return { catalogs, teams, corporateObjectives: corporateObjectives.map(item => ({ ...item, sourceId: String(item.sourceId) })) };
+    return { catalogs, teams, companies, corporateObjectives: corporateObjectives.map(item => ({ ...item, sourceId: String(item.sourceId) })) };
   }
 
   async list(years: number[] = [], search = "", teamIds: string[] | null = null, db: Prisma.TransactionClient = this.prisma) {
     const where: Prisma.ObjectiveWhereInput = { deletedAt: null, isSystemPlaceholder: false, consolidatedIntoId: null, year: years.length ? { in: years } : undefined, ...this.scopeWhere(teamIds), OR: search.trim() ? [{ objective: { contains: search.trim(), mode: "insensitive" } }, { keyResults: { some: { keyResult: { contains: search.trim(), mode: "insensitive" } } } }] : undefined };
-    const rows = await db.objective.findMany({ where, orderBy: [{ year: "desc" }, { sourceId: "desc" }], include: { level: true, team: { select: { id: true, sourceId: true, name: true, strategicType: true } }, business: true, program: true, focusArea: true, type: true, recordStatus: true, corporateObjective: { select: { id: true, sourceId: true, objective: true } }, keyResults: { where: { deletedAt: null }, include: { cycle: true, direction: true, unit: true, resultStatus: true, recordStatus: true }, orderBy: [{ cycle: { sortOrder: "asc" } }, { sourceId: "asc" }] }, _count: { select: { initiatives: true, keyResults: true } } } });
+    const company = { select: { id: true, code: true, name: true } };
+    const rows = await db.objective.findMany({
+      where,
+      orderBy: [{ year: "desc" }, { sourceId: "desc" }],
+      include: {
+        level: true,
+        team: { select: { id: true, sourceId: true, name: true, strategicType: true, company, unit: { select: { company } } } },
+        business: { include: { company } },
+        program: true,
+        focusArea: true,
+        type: true,
+        recordStatus: true,
+        corporateObjective: { select: { id: true, sourceId: true, objective: true } },
+        keyResults: {
+          where: { deletedAt: null },
+          include: { cycle: true, direction: true, unit: true, resultStatus: true, recordStatus: true },
+          orderBy: [{ cycle: { sortOrder: "asc" } }, { sourceId: "asc" }],
+        },
+        _count: { select: { initiatives: { where: { deletedAt: null } }, keyResults: { where: { deletedAt: null } } } },
+      },
+    });
     return rows.map(row => ({
       ...row,
       sourceId: String(row.sourceId),
