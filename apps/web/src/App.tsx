@@ -10,6 +10,7 @@ const PeopleReportsPage = lazy(() => import("./directory/PeopleReportsPage").the
 const TeamsPage = lazy(() => import("./directory/TeamsPage").then(module => ({ default: module.TeamsPage })));
 const AcademyPage = lazy(() => import("./academy/AcademyPage").then(module => ({ default: module.AcademyPage })));
 const ObjectivesPage = lazy(() => import("./objectives/ObjectivesPage").then(module => ({ default: module.ObjectivesPage })));
+const OkrOrgChartPage = lazy(() => import("./objectives/OkrOrgChartPage").then(module => ({ default: module.OkrOrgChartPage })));
 const InitiativesPage = lazy(() => import("./initiatives/InitiativesPage").then(module => ({ default: module.InitiativesPage })));
 const PermissionsPage = lazy(() => import("./access/PermissionsPage").then(module => ({ default: module.PermissionsPage })));
 const CatalogsPage = lazy(() => import("./catalogs/CatalogsPage").then(module => ({ default: module.CatalogsPage })));
@@ -68,7 +69,9 @@ function AppContent() {
     return null;
   }
   if (window.location.pathname === "/rutas") return <LearningRoutesPage />;
-  if (window.location.pathname === "/objetivos") return <ObjectivesPage />;
+  if (path === "/objetivos") {
+    return new URLSearchParams(window.location.search).get("vista") === "organigrama" ? <OkrOrgChartPage /> : <ObjectivesPage />;
+  }
   if (window.location.pathname === "/portafolio") return <InitiativesPage />;
   if (window.location.pathname === "/configuracion/usuarios") return <PermissionsPage />;
   if (window.location.pathname === "/configuracion/catalogos") return <CatalogsPage />;

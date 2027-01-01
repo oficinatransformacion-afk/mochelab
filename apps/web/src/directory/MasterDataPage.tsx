@@ -38,6 +38,8 @@ type Team = {
   sourceId: string;
   name: string;
   strategicType: "NEGOCIO" | "PROGRAMA";
+  companyId: string | null;
+  company: string | null;
   focusAreaId: string | null;
   status: string;
   statusId: string;
@@ -77,7 +79,7 @@ const blanks = {
     businessPartnerValueId: "",
     statusId: "",
   },
-  equipos: { sourceId: "", strategicType: "PROGRAMA", focusAreaId: "", name: "", statusId: "" },
+  equipos: { sourceId: "", strategicType: "PROGRAMA", companyId: "", focusAreaId: "", name: "", statusId: "" },
   roles: { sourceId: "", name: "", typeId: "", statusId: "" },
   cursos: { sourceId: "", name: "", moduleId: "", statusId: "" },
 };
@@ -200,6 +202,7 @@ export function MasterDataPage() {
         sourceId: x.sourceId,
         name: x.name,
         strategicType: x.strategicType,
+        companyId: x.companyId || "",
         focusAreaId: x.focusAreaId || "",
         statusId: x.statusId,
       });
@@ -407,6 +410,12 @@ export function MasterDataPage() {
                   onChange={(v) => set("strategicType", v)}
                 />
                 <Select
+                  label="Empresa"
+                  value={form.companyId}
+                  options={options.companies}
+                  onChange={(v) => set("companyId", v)}
+                />
+                <Select
                   label="Área de enfoque"
                   value={form.focusAreaId}
                   options={options.catalogs.AREA_ENFOQUE || []}
@@ -537,6 +546,7 @@ export function MasterDataPage() {
                 <p className="text-sm text-slate-500">
                   {"dni" in row ? `DNI ${row.dni}${row.email ? ` · ${row.email}` : ""}` : row.sourceId}
                 </p>
+                {"strategicType" in row && <p className="text-sm text-slate-600">{row.company ?? "Sin empresa vinculada"}</p>}
               </div>
               {"dni" in row && <span>{row.company}</span>}
               {"dni" in row && <span>{row.occupationLevel || "Sin nivel"}</span>}
