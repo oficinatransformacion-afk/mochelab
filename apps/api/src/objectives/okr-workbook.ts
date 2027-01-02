@@ -23,8 +23,16 @@ const sheetName = "Carga";
 const headers = ["Objetivo", "Resultado clave", "Código objetivo", "Código KR", "Ciclo existente",
   "Referencia automática", "Nombre objetivo nuevo", "Área de enfoque", "Tipo de objetivo", "Objetivo corporativo",
   "Nombre KR nuevo", "Ciclo KR nuevo", "Sentido", "Unidad",
-  "Línea base", "Meta", "Valor actual", "Fecha línea base", "Fecha de corte", "Estado del KR nuevo"];
+  "Línea base", "Meta", "Valor actual", "Fecha línea base", "Fecha de corte", "Estado del KR nuevo", "Estado del registro"];
 const measurements = ["baseline", "target", "actual", "baselineDate", "cutoffDate"] as const;
+const dateFields = [headers[17], headers[18]];
+const keyResultFields = [
+  { index: 11, field: "cycleId", catalog: "CICLO", label: "Ciclo", list: "Ciclos", storage: "L" },
+  { index: 12, field: "directionId", catalog: "DIRECCION_INDICADOR", label: "Sentido", list: "Sentidos", storage: "M" },
+  { index: 13, field: "unitId", catalog: "UNIDAD_KR", label: "Unidad", list: "Unidades", storage: "N" },
+  { index: 19, field: "resultStatusId", catalog: "ESTADO_RESULTADO_CLAVE", label: "Estado del resultado", list: "EstadosKR", storage: "O" },
+  { index: 20, field: "recordStatusId", catalog: "ESTADO_REGISTRO_OBJETIVO", label: "Estado del registro", list: "EstadosRegistroKR", storage: "H" },
+] as const;
 const objectiveDetails = [
   { name: "Equipo registrado", width: 32, value: (item: Objectives[number]) => item.team ? `${item.team.sourceId} · ${item.team.name}` : "" },
   { name: "Año registrado", width: 17, value: (item: Objectives[number]) => item.year },
@@ -50,23 +58,28 @@ const krDetails = [
   { name: "Línea base registrada", width: 22, value: (item: KeyResult) => item.baseline ?? "" },
   { name: "Meta registrada", width: 18, value: (item: KeyResult) => item.target ?? "" },
   { name: "Valor actual registrado", width: 24, value: (item: KeyResult) => item.actual ?? "" },
-  { name: "Fecha de línea base registrada", width: 31, value: (item: KeyResult) => dateText(item.baselineDate) },
-  { name: "Fecha de corte registrada", width: 27, value: (item: KeyResult) => dateText(item.cutoffDate) },
+  { name: "Fecha de línea base registrada", width: 31, value: (item: KeyResult) => displayDate(dateText(item.baselineDate)) },
+  { name: "Fecha de corte registrada", width: 27, value: (item: KeyResult) => displayDate(dateText(item.cutoffDate)) },
   { name: "Nombre completo del KR", width: 52, value: (item: KeyResult) => item.keyResult },
   { name: "Estado del resultado", width: 23, value: (item: KeyResult) => item.resultStatus?.name ?? "" },
   { name: "Estado del registro del KR", width: 28, value: (item: KeyResult) => item.recordStatus.name },
   { name: "Cumplimiento del KR", width: 24, value: (item: KeyResult) => item.achievement === null ? "" : `${item.achievement}%` },
 ];
-const inputWidths = [32, 32, 18, 15, 21, 23, 45, 22, 24, 45, 46, 21, 17, 17, 19, 17, 22, 24, 24, 24];
-const entryName = (name: string, index: number) => index >= 14 && index <= 18 ? `${name} por cargar` : name;
+const inputWidths = [32, 32, 18, 15, 21, 23, 45, 22, 24, 45, 46, 21, 19, 19, 19, 17, 22, 26, 25, 29, 29];
+const entryName = (name: string, index: number) => {
+  const field = keyResultFields.find(item => item.index === index);
+  if (field) return `${field.label} por cargar`;
+  if (index === 10) return "Nombre KR por cargar";
+  return index >= 14 && index <= 18 ? `${name} por cargar` : name;
+};
 const fields = headers.map((name, index) => ({
   name: entryName(name, index), width: inputWidths[index], editable: index < 2 || index >= 6, hidden: index === 5,
 }));
 const helperFields = ["Orden del objetivo nuevo", "Selección objetivo", "Fila del KR"].map(name => ({ name, width: 15, hidden: true }));
 const columns = [
   ...fields.slice(0, 5), ...krDetails.slice(0, 5), ...fields.slice(14, 19),
-  ...objectiveDetails, ...krDetails.slice(5),
-  ...fields.slice(6, 14), fields[19], fields[5], ...helperFields,
+  ...fields.slice(10, 14), ...fields.slice(19),
+  ...objectiveDetails, ...krDetails.slice(5), ...fields.slice(6, 10), fields[5], ...helperFields,
 ];
 const inputColumn = new Map(columns.map(({ name }, index) => [name, XLSX.utils.encode_col(index)]));
 const columnFor = (name: string) => inputColumn.get(name)!;
@@ -127,10 +140,10 @@ export function buildOkrWorkbook(context: OkrWorkbookContext): Buffer {
     { field: headers[7], name: "Areas", storage: "I", values: (options.catalogs.AREA_ENFOQUE ?? []).map(catalogLabel) },
     { field: headers[8], name: "Tipos", storage: "J", values: (options.catalogs.TIPO_OBJETIVO ?? []).map(catalogLabel) },
     { field: headers[9], name: "Corporativos", storage: "K", values: parents.map(item => cleanLabel(`${item.sourceId} · ${item.objective}`.slice(0, 240))) },
-    { field: headers[11], name: "Ciclos", storage: "L", values: (options.catalogs.CICLO ?? []).filter(item => !filters.cycle || item.id === filters.cycle).map(catalogLabel) },
-    { field: headers[12], name: "Sentidos", storage: "M", values: (options.catalogs.DIRECCION_INDICADOR ?? []).map(catalogLabel) },
-    { field: headers[13], name: "Unidades", storage: "N", values: (options.catalogs.UNIDAD_KR ?? []).map(catalogLabel) },
-    { field: headers[19], name: "EstadosKR", storage: "O", values: (options.catalogs.ESTADO_RESULTADO_CLAVE ?? []).map(catalogLabel) },
+    ...keyResultFields.map(field => ({
+      field: fields[field.index].name, name: field.list, storage: field.storage,
+      values: (options.catalogs[field.catalog] ?? []).filter(item => field.field !== "cycleId" || !filters.cycle || item.id === filters.cycle).map(catalogLabel),
+    })),
   ];
   for (const list of lists.filter(item => item.values.length)) {
     XLSX.utils.sheet_add_aoa(catalog, [[list.name], ...list.values.map(value => [value])], { origin: list.storage + "1" });
@@ -178,7 +191,7 @@ export function buildOkrWorkbook(context: OkrWorkbookContext): Buffer {
     ["1.", "Selecciona un objetivo y su KR en Carga. Los encabezados verdes identifican las columnas editables y los azules muestran datos registrados."],
     ["2.", "Elige Nuevo objetivo y completa nombre, área y tipo. Para un Programa, selecciona también el objetivo corporativo. El nombre aparecerá en el desplegable para vincular más KR."],
     ["3.", "Elige Nuevo KR y completa su nombre, ciclo y sentido. Usa la unidad y el estado del catálogo si aplican. Mochelab asigna los códigos al guardar."],
-    ["4.", "Para actualizar un KR, escribe los cambios en las columnas «por cargar». Una celda vacía conserva el valor registrado. Usa fechas AAAA-MM-DD."],
+    ["4.", "Para actualizar un KR, completa las columnas «por cargar» que quieras cambiar. Deja vacías las demás. Usa fechas DD/MM/AAAA, por ejemplo 30/06/2026."],
     ["5.", `Sube el Excel con el mismo año, equipo y filtros. Hay ${rowLimit} filas disponibles.`],
     ["ID de ciclo", filters.cycle], ["ID de nivel", filters.level], ["ID de estado", filters.status],
   ]);
@@ -203,17 +216,22 @@ export function buildOkrWorkbook(context: OkrWorkbookContext): Buffer {
   const entryStyle = Number(styleCount);
   const entryHeaderStyle = entryStyle + 1;
   const recordedHeaderStyle = entryStyle + 2;
-  const unlocked = '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>';
+  const dateEntryStyle = entryStyle + 3;
+  const dateFormatId = Math.max(163, ...Array.from(styleXml.matchAll(/<numFmt numFmtId="(\d+)"/g), match => Number(match[1]))) + 1;
+  const dateFormat = `<numFmt numFmtId="${dateFormatId}" formatCode="dd/mm/yyyy"/>`;
+  const unlocked = (numFmtId: number) => `<xf numFmtId="${numFmtId}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyProtection="1"><protection locked="0"/></xf>`;
   const headerStyle = (fillId: number) => `<xf numFmtId="0" fontId="0" fillId="${fillId}" borderId="0" xfId="0" applyFill="1"/>`;
   const headerFill = (color: string) => `<fill><patternFill patternType="solid"><fgColor rgb="${color}"/><bgColor indexed="64"/></patternFill></fill>`;
   styles.content = Buffer.from(styleXml
+    .replace(/<numFmts count="(\d+)">/, (_tag, count: string) => `<numFmts count="${Number(count) + 1}">${dateFormat}`)
     .replace(`<fills count="${fillCount}">`, `<fills count="${Number(fillCount) + 2}">`)
     .replace("</fills>", headerFill("FFDAF3E7") + headerFill("FFDCE8F5") + "</fills>")
-    .replace(`<cellXfs count="${styleCount}">`, `<cellXfs count="${entryStyle + 3}">`)
-    .replace("</cellXfs>", unlocked + headerStyle(Number(fillCount)) + headerStyle(Number(fillCount) + 1) + "</cellXfs>"));
+    .replace(`<cellXfs count="${styleCount}">`, `<cellXfs count="${entryStyle + 4}">`)
+    .replace("</cellXfs>", unlocked(0) + headerStyle(Number(fillCount)) + headerStyle(Number(fillCount) + 1) + unlocked(dateFormatId) + "</cellXfs>"));
   styles.size = styles.content.length;
   const sheetXml = Buffer.from(worksheet.content).toString("utf8");
   const editableColumns = columns.flatMap((column, index) => "editable" in column && column.editable ? [index] : []);
+  const dateColumns = dateFields.map(name => XLSX.utils.decode_col(columnFor(`${name} por cargar`)));
   const withEditableCells = sheetXml.replace(/(<row r="(\d+)"[^>]*>)([\s\S]*?)<\/row>/g, (_original, open: string, row: string, cells: string) => {
     if (row === "1") {
       const headers = cells.replace(/<c r="([A-Z]+)1"/g, (address, col: string) =>
@@ -224,7 +242,10 @@ export function buildOkrWorkbook(context: OkrWorkbookContext): Buffer {
     for (const cell of cells.matchAll(/<c r="([A-Z]+)\d+"[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g)) {
       byColumn.set(XLSX.utils.decode_col(cell[1]), cell[0]);
     }
-    for (const col of editableColumns) byColumn.set(col, `<c r="${XLSX.utils.encode_col(col)}${row}" s="${entryStyle}"/>`);
+    for (const col of editableColumns) {
+      const style = dateColumns.includes(col) ? dateEntryStyle : entryStyle;
+      byColumn.set(col, `<c r="${XLSX.utils.encode_col(col)}${row}" s="${style}"/>`);
+    }
     return open + [...byColumn.entries()].sort(([a], [b]) => a - b).map(([, cell]) => cell).join("") + "</row>";
   });
   worksheet.content = Buffer.from(withEditableCells.replace("</sheetData>", '</sheetData><sheetProtection sheet="1"/>' + checks));
@@ -235,13 +256,30 @@ export function buildOkrWorkbook(context: OkrWorkbookContext): Buffer {
 type Cell = string | number | Date | null | undefined;
 const text = (value: Cell) => value == null ? "" : String(value).trim();
 const dateText = (value: Cell) => value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : text(value);
+const displayDate = (value: string) => value.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1");
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+type Change = { field: string; before: string; after: string };
+
+function workbookDate(raw: Cell, date1904: boolean) {
+  let value = dateText(raw);
+  if (typeof raw === "number") {
+    const date = XLSX.SSF.parse_date_code(raw, { date1904 });
+    if (!date) return null;
+    value = [String(date.y).padStart(4, "0"), String(date.m).padStart(2, "0"), String(date.d).padStart(2, "0")].join("-");
+  } else {
+    const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value);
+    if (parts) value = `${parts[3]}-${parts[2].padStart(2, "0")}-${parts[1].padStart(2, "0")}`;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? value : null;
+}
 
 export function previewOkrWorkbook(file: Buffer, context: OkrWorkbookContext) {
   const { team, filters, options } = context;
   const { year } = filters;
   let book: XLSX.WorkBook;
-  try { book = XLSX.read(file, { type: "buffer", cellDates: true, sheetRows: lastRow + 1 }); }
+  try { book = XLSX.read(file, { type: "buffer", cellDates: false, sheetRows: lastRow + 1 }); }
   catch { throw new BadRequestException("No se pudo leer el archivo Excel."); }
   const config = book.Sheets.Instrucciones;
   if (config?.B1?.v !== year || config?.B3?.v !== team.id) throw new BadRequestException("El año o el equipo del archivo difiere del seleccionado. Descarga una plantilla para esos filtros.");
@@ -256,14 +294,22 @@ export function previewOkrWorkbook(file: Buffer, context: OkrWorkbookContext) {
     const position = fileHeaders?.indexOf(field.name) ?? -1;
     return position >= 0 ? position : fileHeaders?.indexOf(headers[index]) ?? -1;
   });
-  if (positions.includes(-1)) throw new BadRequestException("Faltan columnas de Carga. Descarga la plantilla actual y copia los datos a sus columnas editables.");
+  if (positions.slice(0, 20).includes(-1)) throw new BadRequestException("Faltan columnas de Carga. Descarga la plantilla actual y copia los datos a sus columnas editables.");
   const rows = fileRows.map(row => positions.map(position => row[position]));
   const issues: { row: number; message: string }[] = [];
-  const actions: { row: number; action: string; label: string; changes: { field: string; before: string; after: string }[] }[] = [];
+  const actions: { row: number; action: string; label: string; changes: Change[] }[] = [];
+  const unchanged: { row: number; label: string }[] = [];
   const operations: OkrOperation[] = [];
   const existing = new Map(visibleObjectives(context).map(item => [objectiveLabel(item), item]));
   const newObjectives = new Map<string, { reference: string; name: string }>();
   const used = new Set<string>();
+  const krIdentity = (objective: string, cycle: string, name: string) => JSON.stringify([objective, cycle, name.trim().toLowerCase()]);
+  const identityCounts = new Map<string, number>();
+  const countIdentity = (key: string, delta: number) => identityCounts.set(key, (identityCounts.get(key) ?? 0) + delta);
+  const changedIdentities: { row: number; key: string }[] = [];
+  for (const objective of context.objectives) {
+    for (const kr of objective.keyResults) countIdentity(krIdentity(objective.id, kr.cycle.id, kr.keyResult), 1);
+  }
   const catalog = (key: string, label: string) => options.catalogs[key]?.find(item => item.code === label || catalogLabel(item) === label);
   const active = catalog("ESTADO_REGISTRO_OBJETIVO", "ACTIVO");
   const level = catalog("NIVEL_OBJETIVO", team.strategicType);
@@ -299,7 +345,7 @@ export function previewOkrWorkbook(file: Buffer, context: OkrWorkbookContext) {
   for (const [index, row] of rows.entries()) {
     const selected = text(row[0]);
     const selection = text(row[1]);
-    const editing = row.slice(10, 20).some(cell => text(cell) !== "");
+    const editing = row.slice(10).some(cell => text(cell) !== "");
     const definesObjective = row.slice(6, 10).some(cell => text(cell) !== "");
     if (!selected && !selection && !editing && !definesObjective) continue;
     const rowNumber = index + 2;
@@ -315,49 +361,85 @@ export function previewOkrWorkbook(file: Buffer, context: OkrWorkbookContext) {
     if (selected !== newObjective && definesObjective) report("Completa los datos de objetivo nuevo únicamente en la fila donde eliges «Nuevo objetivo».");
     if (!selection && !editing) continue;
     const current = objective?.keyResults.find(item => krLabel(item) === selection);
-    const name = current?.keyResult ?? text(row[10]);
-    const cycle = catalog("CICLO", text(row[11]));
-    const direction = catalog("DIRECCION_INDICADOR", text(row[12]));
-    const unit = catalog("UNIDAD_KR", text(row[13]));
-    const status = catalog("ESTADO_RESULTADO_CLAVE", text(row[19]));
+    const name = text(row[10]) || current?.keyResult || "";
+    const selectedFields = keyResultFields.map(field => {
+      const label = text(row[field.index]);
+      const option = label ? catalog(field.catalog, label) : undefined;
+      if (label && !option) report(`Selecciona una opción válida para «${field.label}».`);
+      return { ...field, option };
+    });
+    const [{ option: cycle }, { option: direction }] = selectedFields;
+    const resultCycle = cycle ?? current?.cycle;
     const values: Input = {};
+    const changes: Change[] = [];
+    const recordChange = (field: string, label: string, previous: string | number | null | undefined, value: string | number,
+      beforeText = String(previous ?? "—"), afterText = String(value)) => {
+      if (previous === value) return;
+      values[field] = value;
+      changes.push({ field: label, before: beforeText, after: afterText });
+    };
     if (selection === newKr) {
       if (!name || !cycle || !direction) report("Completa nombre, ciclo y sentido del KR nuevo.");
-      if (cycle && filters.cycle && cycle.id !== filters.cycle) report("Selecciona el ciclo indicado en los filtros.");
-      if (text(row[13]) && !unit) report("Selecciona una unidad del catálogo.");
-      if (text(row[19]) && !status) report("Selecciona un estado del catálogo.");
     } else if (!current) report("Selecciona un KR del objetivo y ciclo elegidos o «Nuevo KR».");
-    else if ([10, 11, 12, 13, 19].some(column => text(row[column]))) report("Los campos de un KR nuevo deben quedar vacíos al actualizar un KR existente.");
+    if (cycle && filters.cycle && cycle.id !== filters.cycle) report("Selecciona el ciclo indicado en los filtros. Para cambiar de ciclo, descarga la plantilla sin filtrar por ciclo.");
+    if (!current && selection !== newKr) continue;
 
-    const changes = measurements.flatMap((field, i) => {
+    const previousOptions = [current?.cycle, current?.direction, current?.unit, current?.resultStatus, current?.recordStatus];
+    for (const [index, { field, label, option }] of selectedFields.entries()) {
+      if (!option) continue;
+      const previous = previousOptions[index];
+      recordChange(field, label, previous?.id, option.id, previous?.name ?? "—", option.name);
+    }
+    if (current && text(row[10])) recordChange("keyResult", "Nombre del KR", current.keyResult, name);
+    for (const [i, field] of measurements.entries()) {
       const raw = row[14 + i];
-      if (text(raw) === "") return [];
-      const value = i < 3 ? Number(text(raw).replace(",", ".")) : dateText(raw);
-      if (typeof value === "number" ? !Number.isFinite(value) || Math.abs(value) >= 1e14 || Number(value.toFixed(6)) !== value
-        : !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value) {
-        report(`${headers[14 + i]} tiene un valor inválido.`);
-        return [];
+      if (text(raw) === "") continue;
+      const label = headers[14 + i];
+      if (field === "baselineDate" || field === "cutoffDate") {
+        const value = workbookDate(raw, book.Workbook?.WBProps?.date1904 === true);
+        if (!value) {
+          report(`${label}: escribe una fecha válida en DD/MM/AAAA, por ejemplo 30/06/2026.`);
+          continue;
+        }
+        const previous = dateText(current?.[field]);
+        recordChange(field, label, previous || null, value, displayDate(previous) || "—", displayDate(value));
+      } else {
+        const value = Number(text(raw).replace(",", "."));
+        if (!Number.isFinite(value) || Math.abs(value) >= 1e14 || Number(value.toFixed(6)) !== value) {
+          report(`${label} tiene un valor inválido.`);
+          continue;
+        }
+        recordChange(field, label, current?.[field], value);
       }
-      const old = current?.[field];
-      const previous = old instanceof Date ? dateText(old) : old;
-      if (previous === value) return [];
-      values[field] = value;
-      return [{ field: headers[14 + i], before: previous == null ? "—" : String(previous), after: String(value) }];
-    });
-    if (issues.length !== before || (current && !changes.length)) continue;
-    const key = current?.id ?? JSON.stringify([objective?.id ?? fresh?.reference, name.toLowerCase(), cycle?.id]);
-    const duplicate = context.objectives.find(item => item.id === objective?.id)?.keyResults
-      .some(item => item.cycle.id === cycle?.id && sameName(item.keyResult, name));
-    if (used.has(key) || (!current && duplicate)) { report("Este KR ya existe o se repite en el archivo."); continue; }
-    used.add(key);
-    if (current) operations.push({ kind: "updateKr", id: current.id, input: values });
-    else if (cycle && direction) {
-      const data = { ...values, keyResult: name, cycleId: cycle.id, directionId: direction.id, recordStatusId: active.id };
-      if (unit) Object.assign(data, { unitId: unit.id });
-      if (status) Object.assign(data, { resultStatusId: status.id });
+    }
+    if (issues.length !== before || !resultCycle) continue;
+    const label = `${targetName} · ${name} (${resultCycle.name})`;
+    if (current && !changes.length) {
+      unchanged.push({ row: rowNumber, label });
+      continue;
+    }
+    const objectiveKey = objective?.id ?? fresh!.reference;
+    const key = krIdentity(objectiveKey, resultCycle.id, name);
+    if (current) {
+      if (used.has(current.id)) { report("Este KR ya tiene cambios en otra fila del archivo."); continue; }
+      used.add(current.id);
+      const oldKey = krIdentity(objectiveKey, current.cycle.id, current.keyResult);
+      if (oldKey !== key) {
+        countIdentity(oldKey, -1);
+        countIdentity(key, 1);
+        changedIdentities.push({ row: rowNumber, key });
+      }
+      operations.push({ kind: "updateKr", id: current.id, input: values });
+    } else {
+      countIdentity(key, 1);
+      changedIdentities.push({ row: rowNumber, key });
+      const data = { keyResult: name, recordStatusId: active.id, ...values };
       operations.push({ kind: "newKr", objectiveId: objective?.id, reference: fresh?.reference, input: data });
     }
-    actions.push({ row: rowNumber, action: current ? "Actualizar KR" : "Crear KR", label: `${targetName} · ${name}`, changes });
+    actions.push({ row: rowNumber, action: current ? "Actualizar KR" : "Crear KR", label, changes });
   }
-  return { year, actions, issues, operations };
+  for (const { row, key } of changedIdentities) {
+    if ((identityCounts.get(key) ?? 0) > 1) issues.push({ row, message: "Ya hay un KR con ese nombre y ciclo para el objetivo." });
+  }
+  return { year, actions, unchanged, issues, operations };
 }
