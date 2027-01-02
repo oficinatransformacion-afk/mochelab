@@ -6,6 +6,7 @@ type Preview = {
   review: string;
   issues: { row: number; message: string }[];
   actions: { row: number; action: string; label: string; changes: { field: string; before: string; after: string }[] }[];
+  unchanged?: { row: number; label: string }[];
 };
 type Filters = { year: string; teamId: string; cycle: string; level: string; status: string; search: string };
 
@@ -22,6 +23,7 @@ export function OkrImportPreview({ filters, team, appliedFilters, onClose, onApp
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { year } = filters;
+  const unchanged = result?.unchanged ?? [];
   const ready = /^\d{4}$/.test(year) && Number(year) >= 2000 && Number(year) <= 2100 && Boolean(team);
   const base = `${apiUrl}/api/annual-objectives/import`;
 
@@ -75,7 +77,7 @@ export function OkrImportPreview({ filters, team, appliedFilters, onClose, onApp
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <h2 id="okr-import-heading" className="text-xl font-bold">Importar OKRs desde Excel</h2>
-        <p className="mt-1 text-sm text-slate-600">La plantilla usa los filtros de arriba. Selecciona un objetivo o KR en Excel para ver los datos registrados. Escribe los cambios en las columnas editables y revísalos aquí antes de guardar.</p>
+        <p className="mt-1 text-sm text-slate-600">La plantilla usa los filtros de arriba. Selecciona el objetivo y el KR en Excel. Completa las columnas «por cargar» que quieras cambiar y escribe las fechas en DD/MM/AAAA.</p>
       </div>
       <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border px-3 py-2 font-semibold">Cerrar</button>
     </header>
@@ -103,6 +105,7 @@ export function OkrImportPreview({ filters, team, appliedFilters, onClose, onApp
         {result.actions.filter(row => row.action === "Crear objetivo").length} objetivos nuevos ·{" "}
         {result.actions.filter(row => row.action === "Crear KR").length} KR nuevos ·{" "}
         {result.actions.filter(row => row.action === "Actualizar KR").length} KR por actualizar ·{" "}
+        {unchanged.length > 0 && <>{unchanged.length} sin cambios ·{" "}</>}
         {result.issues.length} observaciones
       </p>
       {result.issues.length > 0 && <ul className="space-y-2 rounded-xl bg-red-50 p-4 text-sm text-red-900">
@@ -111,13 +114,20 @@ export function OkrImportPreview({ filters, team, appliedFilters, onClose, onApp
       {!result.actions.length && !result.issues.length && <p className="text-sm text-slate-600">El archivo no contiene cambios.</p>}
       {result.actions.length > 0 && <div className="overflow-x-auto">
         <table className="w-full min-w-[520px] text-left text-sm">
-          <thead className="bg-slate-50"><tr>{["Fila", "Acción", "Registro", "Cambios"].map(label => <th key={label} scope="col" className="p-3">{label}</th>)}</tr></thead>
+          <thead className="bg-slate-50"><tr>{["Fila", "Acción", "Registro", "Cambios"].map(label => <th key={label} scope="col" className="whitespace-nowrap p-3">{label}</th>)}</tr></thead>
           <tbody>{result.actions.map(row => <tr key={row.row + row.action} className="border-t">
             <td className="p-3">{row.row}</td><td className="p-3 font-semibold">{row.action}</td><td className="p-3">{row.label}</td>
             <td className="p-3">{row.changes.map(change => <div key={change.field}>{change.field} · {change.before} → {change.after}</div>)}</td>
           </tr>)}</tbody>
         </table>
       </div>}
+      {unchanged.length > 0 && <details className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+        <summary className="cursor-pointer font-semibold">{unchanged.length === 1 ? "1 fila sin cambios" : `${unchanged.length} filas sin cambios`}</summary>
+        <p className="mt-2">Los datos de estas filas coinciden con los registrados o las columnas por cargar están vacías.</p>
+        <ul className="mt-2 space-y-1">
+          {unchanged.map(row => <li key={row.row}><strong>Fila {row.row}.</strong> {row.label}</li>)}
+        </ul>
+      </details>}
       {result.actions.length > 0 && result.issues.length === 0 &&
         <button type="button" disabled={busy} onClick={() => void run("confirm")} className="rounded-lg bg-emerald-700 px-4 py-2 font-semibold text-white disabled:opacity-40">Confirmar carga</button>}
     </div>}

@@ -73,7 +73,7 @@ export class AnnualObjectivesController {
     @Headers("x-mochelab-demo-profile") profile?: string, @Headers("x-mochelab-demo-user-email") email?: string) {
     const { filters } = await this.permittedImport(query, profile, email);
     const result = previewOkrWorkbook(this.workbook(file), await this.importContext(filters));
-    return { year: result.year, issues: result.issues, actions: result.actions, review: this.reviewStamp(filters, result) };
+    return { year: result.year, issues: result.issues, actions: result.actions, unchanged: result.unchanged, review: this.reviewStamp(filters, result) };
   }
 
   @Post("import/confirm")
